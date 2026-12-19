@@ -1,312 +1,114 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useRef, Fragment } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { apiRequest, queryClient } from "@/lib/queryClient";
+import { apiJson, queryClient } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Loader2, Trash2, Send } from "lucide-react";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { formatDistanceToNow } from "date-fns";
 
-interface Comment {
-  id: number;
-  userId: number;
-  content: string;
-  mentions: number[] | null;
-  createdAt: string;
-  user?: {
-    id: number;
-    fullName: string;
-    email: string;
-    role: string;
-  };
-}
+interface Comment { id: string; authorId: string; authorName: string | null; body: string; mentions: string[]; createdAt: string }
+interface Member { id: string; fullName: string }
 
-interface CommentsSectionProps {
-  entityType: "candidate" | "job";
-  entityId: number;
-}
+const initials = (n: string) => n.split(/\s+/).filter(Boolean).map((x) => x[0]).join("").toUpperCase().slice(0, 2) || "?";
 
-export default function CommentsSection({ entityType, entityId }: CommentsSectionProps) {
+export default function CommentsSection({ entityType, entityId }: { entityType: "candidate" | "job"; entityId: string }) {
   const { user } = useAuth();
   const { toast } = useToast();
-  const [commentText, setCommentText] = useState("");
-  const [showMentionPopover, setShowMentionPopover] = useState(false);
-  const [mentionQuery, setMentionQuery] = useState("");
-  const [mentionStartIndex, setMentionStartIndex] = useState(-1);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [text, setText] = useState("");
+  const [picked, setPicked] = useState<Member[]>([]); // people chosen from the @ list
+  const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const key = `/api/comments?${entityType}Id=${entityId}`;
 
-  // Fetch comments
-  const { data: comments = [], isLoading } = useQuery<Comment[]>({
-    queryKey: ["/api/comments", entityType, entityId],
-    queryFn: async () => {
-      const res = await apiRequest("GET", `/api/comments?entityType=${entityType}&entityId=${entityId}`);
-      return await res.json();
+  const { data: comments = [], isLoading } = useQuery<Comment[]>({ queryKey: [key], staleTime: 0 });
+  const { data: people = [] } = useQuery<Member[]>({
+    queryKey: [`/api/members/mentions${mention?.query ? `?q=${encodeURIComponent(mention.query)}` : ""}`],
+    enabled: !!mention,
+  });
+  // everyone mentionable, used to highlight @names in posted comments
+  const { data: everyone = [] } = useQuery<Member[]>({ queryKey: ["/api/members/mentions"] });
+
+  const post = useMutation({
+    mutationFn: () => {
+      // only people whose @Name is still in the text are notified
+      const ids = Array.from(new Set(picked.filter((p) => text.includes(`@${p.fullName}`)).map((p) => p.id)));
+      return apiJson("POST", "/api/comments", { [`${entityType}Id`]: entityId, body: text.trim(), mentions: ids });
     },
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: [key] }); setText(""); setPicked([]); toast({ title: "Comment posted" }); },
+    onError: (e: Error) => toast({ title: "Could not post the comment", description: e.message, variant: "destructive" }),
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => apiJson("DELETE", `/api/comments/${id}`),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: [key] }); toast({ title: "Comment deleted" }); },
+    onError: (e: Error) => toast({ title: "Could not delete the comment", description: e.message, variant: "destructive" }),
   });
 
-  // Fetch users for mention autocomplete
-  const { data: mentionUsers = [] } = useQuery({
-    queryKey: ["/api/users/mention-autocomplete", mentionQuery],
-    queryFn: async () => {
-      const res = await apiRequest("GET", `/api/users/mention-autocomplete${mentionQuery ? `?q=${encodeURIComponent(mentionQuery)}` : ""}`);
-      return await res.json();
-    },
-    enabled: showMentionPopover && mentionQuery.length > 0,
-  });
-
-  // Create comment mutation
-  const createCommentMutation = useMutation({
-    mutationFn: async (content: string) => {
-      const res = await apiRequest("POST", "/api/comments", {
-        entityType,
-        entityId,
-        content,
-      });
-      return await res.json();
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/comments", entityType, entityId] });
-      setCommentText("");
-      toast({
-        title: "Comment posted",
-        description: "Your comment has been added.",
-      });
-    },
-    onError: (error: Error) => {
-      toast({
-        title: "Failed to post comment",
-        description: error.message,
-        variant: "destructive",
-      });
-    },
-  });
-
-  // Delete comment mutation
-  const deleteCommentMutation = useMutation({
-    mutationFn: async (commentId: number) => {
-      await apiRequest("DELETE", `/api/comments/${commentId}`);
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/comments", entityType, entityId] });
-      toast({
-        title: "Comment deleted",
-        description: "The comment has been removed.",
-      });
-    },
-    onError: (error: Error) => {
-      toast({
-        title: "Failed to delete comment",
-        description: error.message,
-        variant: "destructive",
-      });
-    },
-  });
-
-  // Handle @mention detection
-  const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const value = e.target.value;
-    setCommentText(value);
-
-    // Check for @mention
-    const cursorPosition = e.target.selectionStart;
-    const textBeforeCursor = value.substring(0, cursorPosition);
-    const lastAtIndex = textBeforeCursor.lastIndexOf("@");
-
-    if (lastAtIndex !== -1) {
-      const textAfterAt = textBeforeCursor.substring(lastAtIndex + 1);
-      // Check if there's a space after @ (meaning mention is complete)
-      if (!textAfterAt.includes(" ") && !textAfterAt.includes("\n")) {
-        setMentionStartIndex(lastAtIndex);
-        setMentionQuery(textAfterAt);
-        setShowMentionPopover(true);
-      } else {
-        setShowMentionPopover(false);
-      }
-    } else {
-      setShowMentionPopover(false);
-    }
+  const onChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const v = e.target.value; setText(v);
+    const before = v.slice(0, e.target.selectionStart), at = before.lastIndexOf("@");
+    const q = at >= 0 ? before.slice(at + 1) : "";
+    setMention(at >= 0 && (at === 0 || /\s/.test(before[at - 1])) && !q.includes("\n") && q.length <= 40 ? { start: at, query: q } : null);
+  };
+  const choose = (m: Member) => {
+    if (!mention) return;
+    const after = text.slice(mention.start + 1 + mention.query.length);
+    const next = `${text.slice(0, mention.start)}@${m.fullName} ${after}`;
+    setText(next); setPicked((p) => (p.some((x) => x.id === m.id) ? p : [...p, m])); setMention(null);
+    setTimeout(() => { ref.current?.focus(); const pos = mention.start + m.fullName.length + 2; ref.current?.setSelectionRange(pos, pos); }, 0);
   };
 
-  // Insert mention into text
-  const insertMention = (username: string) => {
-    if (mentionStartIndex === -1) return;
-
-    const beforeMention = commentText.substring(0, mentionStartIndex);
-    const afterMention = commentText.substring(mentionStartIndex + 1 + mentionQuery.length);
-    const newText = `${beforeMention}@${username} ${afterMention}`;
-    
-    setCommentText(newText);
-    setShowMentionPopover(false);
-    setMentionQuery("");
-    setMentionStartIndex(-1);
-
-    // Focus back on textarea
-    setTimeout(() => {
-      textareaRef.current?.focus();
-      const newCursorPos = beforeMention.length + username.length + 2; // +2 for @ and space
-      textareaRef.current?.setSelectionRange(newCursorPos, newCursorPos);
-    }, 0);
-  };
-
-  // Highlight mentions in comment content
-  const highlightMentions = (content: string) => {
-    const parts = content.split(/(@\w+)/g);
-    return parts.map((part, index) => {
-      if (part.startsWith("@")) {
-        return (
-          <span key={index} className="text-blue-600 font-medium">
-            {part}
-          </span>
-        );
-      }
-      return <span key={index}>{part}</span>;
-    });
-  };
-
-  // Get user initials for avatar
-  const getInitials = (name: string) => {
-    return name
-      .split(" ")
-      .map((n) => n[0])
-      .join("")
-      .toUpperCase()
-      .substring(0, 2);
+  // highlight "@Full Name" for people mentioned in the comment (React escapes the text; nothing is injected as HTML)
+  const render = (c: Comment) => {
+    const names = c.mentions.map((id) => everyone.find((m) => m.id === id)?.fullName).filter((n): n is string => !!n).sort((x, y) => y.length - x.length); // longest first, so "Ann Lee" wins over "Ann"
+    if (!names.length) return c.body;
+    const re = new RegExp(`(@(?:${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}))`, "g");
+    return c.body.split(re).map((part, i) => (i % 2 ? <span key={i} className="text-blue-600 font-medium">{part}</span> : <Fragment key={i}>{part}</Fragment>));
   };
 
   return (
     <div className="space-y-4">
-      {/* Comment Input */}
-      <div className="space-y-2">
-        <Textarea
-          ref={textareaRef}
-          placeholder="Add a comment... Use @ to mention someone"
-          value={commentText}
-          onChange={handleTextChange}
-          className="min-h-[100px]"
-          disabled={createCommentMutation.isPending}
-        />
+      <div className="space-y-2 relative">
+        <Textarea ref={ref} placeholder="Add a comment... Use @ to mention a colleague" value={text} onChange={onChange} className="min-h-[100px]" maxLength={10000} disabled={post.isPending} />
+        {mention && (
+          <div className="absolute z-10 mt-1 w-64 max-h-48 overflow-auto rounded-md border bg-white shadow">
+            {people.length === 0 ? <div className="p-3 text-sm text-muted-foreground text-center">No one found</div> : people.map((m) => (
+              <button type="button" key={m.id} onClick={() => choose(m)} className="w-full px-3 py-2 text-left hover:bg-accent flex items-center gap-2">
+                <Avatar className="h-6 w-6"><AvatarFallback className="text-xs">{initials(m.fullName)}</AvatarFallback></Avatar>
+                <span className="text-sm truncate">{m.fullName}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <div className="flex justify-end">
-          <Button
-            onClick={() => createCommentMutation.mutate(commentText)}
-            disabled={!commentText.trim() || createCommentMutation.isPending}
-            size="sm"
-          >
-            {createCommentMutation.isPending ? (
-              <>
-                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                Posting...
-              </>
-            ) : (
-              <>
-                <Send className="h-4 w-4 mr-2" />
-                Post Comment
-              </>
-            )}
+          <Button onClick={() => post.mutate()} disabled={!text.trim() || post.isPending} size="sm">
+            {post.isPending ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Posting...</> : <><Send className="h-4 w-4 mr-2" />Post Comment</>}
           </Button>
         </div>
       </div>
 
-      {/* Mention Autocomplete Popover */}
-      {showMentionPopover && (
-        <Popover open={showMentionPopover} onOpenChange={setShowMentionPopover}>
-          <PopoverTrigger asChild>
-            <div className="hidden" />
-          </PopoverTrigger>
-          <PopoverContent className="w-64 p-0" align="start">
-            <ScrollArea className="h-48">
-              {mentionUsers.length === 0 ? (
-                <div className="p-4 text-sm text-muted-foreground text-center">
-                  No users found
-                </div>
-              ) : (
-                <div className="py-1">
-                  {mentionUsers.map((mentionUser: any) => (
-                    <button
-                      key={mentionUser.id}
-                      onClick={() => insertMention(mentionUser.username || mentionUser.fullName)}
-                      className="w-full px-4 py-2 text-left hover:bg-accent flex items-center space-x-2"
-                    >
-                      <Avatar className="h-6 w-6">
-                        <AvatarFallback className="text-xs">
-                          {getInitials(mentionUser.fullName)}
-                        </AvatarFallback>
-                      </Avatar>
-                      <div className="flex-1 min-w-0">
-                        <div className="text-sm font-medium truncate">
-                          {mentionUser.fullName}
-                        </div>
-                        <div className="text-xs text-muted-foreground truncate">
-                          {mentionUser.email}
-                        </div>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </ScrollArea>
-          </PopoverContent>
-        </Popover>
-      )}
-
-      {/* Comments List */}
       <div className="space-y-4">
-        {isLoading ? (
-          <div className="flex items-center justify-center py-8">
-            <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-          </div>
-        ) : comments.length === 0 ? (
-          <div className="text-center py-8 text-muted-foreground text-sm">
-            No comments yet. Be the first to comment!
-          </div>
-        ) : (
-          comments.map((comment) => (
-            <div key={comment.id} className="flex space-x-3">
-              <Avatar className="h-8 w-8">
-                <AvatarFallback className="text-xs">
-                  {comment.user ? getInitials(comment.user.fullName) : "?"}
-                </AvatarFallback>
-              </Avatar>
-              <div className="flex-1 space-y-1">
+        {isLoading ? <div className="flex justify-center py-8"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
+          : comments.length === 0 ? <div className="text-center py-8 text-muted-foreground text-sm">No comments yet. Be the first to comment!</div>
+          : comments.map((c) => (
+            <div key={c.id} className="flex space-x-3">
+              <Avatar className="h-8 w-8"><AvatarFallback className="text-xs">{initials(c.authorName ?? "")}</AvatarFallback></Avatar>
+              <div className="flex-1 space-y-1 min-w-0">
                 <div className="flex items-center space-x-2">
-                  <span className="text-sm font-medium">
-                    {comment.user?.fullName || "Unknown User"}
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    {formatDistanceToNow(new Date(comment.createdAt), { addSuffix: true })}
-                  </span>
-                  {(user?.id === comment.userId || user?.role === "admin" || user?.role === "ceo" || user?.role === "coo") && (
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-6 w-6 ml-auto"
-                      onClick={() => {
-                        if (confirm("Are you sure you want to delete this comment?")) {
-                          deleteCommentMutation.mutate(comment.id);
-                        }
-                      }}
-                      disabled={deleteCommentMutation.isPending}
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </Button>
+                  <span className="text-sm font-medium">{c.authorName || "Former member"}</span>
+                  <span className="text-xs text-muted-foreground">{formatDistanceToNow(new Date(c.createdAt), { addSuffix: true })}</span>
+                  {(user?.id === c.authorId || user?.role === "admin") && (
+                    <Button variant="ghost" size="icon" className="h-6 w-6 ml-auto" aria-label="Delete comment" disabled={remove.isPending}
+                      onClick={() => { if (window.confirm("Delete this comment?")) remove.mutate(c.id); }}><Trash2 className="h-3 w-3" /></Button>
                   )}
                 </div>
-                <div className="text-sm text-foreground">
-                  {highlightMentions(comment.content)}
-                </div>
+                <div className="text-sm whitespace-pre-wrap break-words">{render(c)}</div>
               </div>
             </div>
-          ))
-        )}
+          ))}
       </div>
     </div>
   );
 }
-

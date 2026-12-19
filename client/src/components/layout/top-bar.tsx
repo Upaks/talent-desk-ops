@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import { Plus } from "lucide-react";
 import { useState } from "react";
 import HiringIntakeForm from "../jobs/hiring-intake-form";
+import { useAuth } from "@/hooks/use-auth";
 import NotificationBell from "../notifications/notification-bell";
 
 interface TopBarProps {
@@ -19,6 +20,9 @@ export default function TopBar({
   onNewHiring,
   onAddCandidate
 }: TopBarProps) {
+  const { user } = useAuth();
+  // creating a job needs project manager or above
+  const canCreateJob = ["admin", "ceo", "coo", "director", "projectManager"].includes(user?.role ?? "");
   const [hiringFormOpen, setHiringFormOpen] = useState(false);
   
   const handleNewHiring = () => {
@@ -36,17 +40,17 @@ export default function TopBar({
   };
   
   return (
-    <div className="bg-white shadow-sm z-10">
+    <div className="z-10 border-b border-[var(--lp-line)] bg-[var(--lp-paper)]">
       <div className="px-4 sm:px-6 lg:px-8 py-4">
         <div className="flex items-center justify-between">
-          <h1 className="text-2xl font-semibold text-slate-900">{title}</h1>
+          <h1 className="lp-serif text-[32px] leading-none text-[var(--lp-ink)]">{title}</h1>
           
-          <div className="ml-4 flex items-center space-x-3 md:ml-6">
+          <div className="ml-4 flex items-center gap-3 md:ml-6">
             <NotificationBell />
             
             {showAddCandidateButton && (
               <Button
-                className="flex items-center"
+                className="flex items-center rounded-[3px] bg-[var(--lp-green)] text-[var(--lp-paper)] shadow-none hover:bg-[#173d2f]"
                 onClick={handleAddCandidate}
               >
                 <Plus className="h-5 w-5 mr-1" />
@@ -54,9 +58,9 @@ export default function TopBar({
               </Button>
             )}
             
-            {showNewHiringButton && (
+            {showNewHiringButton && canCreateJob && (
               <Button
-                className="flex items-center"
+                className="flex items-center rounded-[3px] bg-[var(--lp-green)] text-[var(--lp-paper)] shadow-none hover:bg-[#173d2f]"
                 onClick={handleNewHiring}
               >
                 <Plus className="h-5 w-5 mr-1" />

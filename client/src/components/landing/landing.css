@@ -1,0 +1,51 @@
+/* HireOS landing — scoped design tokens and type. Everything hangs off .lp-root. */
+.lp-root {
+  --lp-paper: #f4f1ea;
+  --lp-paper-2: #ebe7dc;
+  --lp-card: #fbf9f4;
+  --lp-ink: #16140f;
+  --lp-ink-2: #2a2720;
+  --lp-muted: #6b665b;
+  --lp-line: rgba(22, 20, 15, 0.14);
+  --lp-line-strong: rgba(22, 20, 15, 0.3);
+  --lp-green: #1e4d3b;
+  --lp-green-soft: #dce8df;
+  --lp-signal: #c8442b;
+  --lp-amber: #b7791f;
+  font-family: "Geist Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: var(--lp-paper);
+  color: var(--lp-ink);
+  -webkit-font-smoothing: antialiased;
+  scrollbar-width: thin;
+  scrollbar-color: var(--lp-line-strong) transparent;
+}
+.lp-root *::selection { background: var(--lp-green); color: var(--lp-paper); }
+
+.lp-serif { font-family: "Instrument Serif", "Times New Roman", Georgia, serif; font-weight: 400; letter-spacing: -0.015em; }
+.lp-mono  { font-family: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace; font-feature-settings: "zero" 1; }
+.lp-tab   { font-variant-numeric: tabular-nums; }
+
+/* Fine ruled paper texture: one hairline grid, no gradients */
+.lp-rules {
+  background-image: linear-gradient(to bottom, var(--lp-line) 1px, transparent 1px);
+  background-size: 100% 44px;
+}
+
+.lp-focus:focus-visible {
+  outline: 2px solid var(--lp-green);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+.lp-dark .lp-focus:focus-visible { outline-color: var(--lp-paper); }
+
+/* Underline that draws in on hover */
+.lp-link { background: linear-gradient(currentColor, currentColor) 0 100% / 0 1px no-repeat; transition: background-size .35s cubic-bezier(.22,1,.36,1); }
+.lp-link:hover { background-size: 100% 1px; }
+
+@keyframes lp-pulse { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
+.lp-live { animation: lp-pulse 2.2s ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .lp-live { animation: none; }
+  .lp-link { transition: none; }
+}

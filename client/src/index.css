@@ -98,10 +98,6 @@
   border-color: currentColor; /* Show border color on hover */
 }
 
-.landing-font {
-  font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-}
-
 .scrollbar-hide {
   -ms-overflow-style: none;
   scrollbar-width: none;

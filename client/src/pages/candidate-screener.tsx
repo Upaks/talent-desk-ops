@@ -1,444 +1,177 @@
-import { useState, useMemo, useEffect } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { Candidate, Job } from "@/types";
+import { useEffect, useState } from "react";
+import { useQuery, keepPreviousData } from "@tanstack/react-query";
+import { ArrowLeft, ArrowRight, LayoutGrid, List, Plus, RotateCcw, Search } from "lucide-react";
+import type { Candidate, Job } from "@/types";
 import AppShell from "@/components/layout/app-shell";
-import TopBar from "@/components/layout/top-bar";
+import NotificationBell from "@/components/notifications/notification-bell";
 import CandidateCard from "@/components/candidates/candidate-card";
 import CandidateListItem from "@/components/candidates/candidate-list-item";
+import CandidateDetailDialog from "@/components/candidates/candidate-detail-dialog";
 import AddCandidateForm from "@/components/candidates/AddCandidateForm";
-import { 
-  Select, 
-  SelectContent, 
-  SelectItem, 
-  SelectTrigger, 
-  SelectValue 
-} from "@/components/ui/select";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { 
-  Loader2, 
-  Search, 
-  Grid, 
-  List, 
-  ArrowLeft, 
-  ArrowRight, 
-  RotateCcw,
-  SlidersHorizontal,
-  Plus
-} from "lucide-react";
-import { 
-  getStatusesForFilter, 
-  getStatusDisplay, 
-  sortCandidatesByStatus,
-  LEGACY_STATUS_MAPPING
-} from "@/lib/candidate-status";
-import { shouldExcludeFromRegularTab } from "@/lib/final-decision-utils";
+import { useActionHost } from "@/components/candidates/action-dialogs";
+import { statusOptions, canEditCandidates } from "@/lib/candidate-status";
+import { useAuth } from "@/hooks/use-auth";
+import { field } from "@/components/jobs/jobs-ui";
+import "@/components/candidates/candidate-ui";
 
-// Helper function to normalize candidate status (legacy -> new format)
-function normalizeCandidateStatus(status: string | null | undefined): string {
-  if (!status) return "00_application_submitted";
-  // Check if it's a legacy status and map it
-  if (LEGACY_STATUS_MAPPING[status]) {
-    return LEGACY_STATUS_MAPPING[status];
-  }
-  // If it's already in the new format, return as is
-  return status;
-}
+const SCREENING_STATUSES = statusOptions().filter((s) => !["interview_1_completed", "interview_2_completed", "talent_pool", "offer_sent", "offer_accepted", "rejected"].includes(s.value));
+const select = `${field} lp-focus !h-10 !text-[14px] pr-8`;
 
 export default function CandidateScreener() {
-  // Filters and search
+  const { user } = useAuth();
   const [jobFilter, setJobFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
-  
-  // Pagination
-  const [currentPage, setCurrentPage] = useState(1);
-  const [itemsPerPage, setItemsPerPage] = useState(10);
-  
-  // View options
-  const [viewMode, setViewMode] = useState<"card" | "list">("card");
-  const [showFilters, setShowFilters] = useState(true);
-  
-  // Add Candidate Form
-  const [showAddCandidateForm, setShowAddCandidateForm] = useState(false);
-  
-  // Fetch jobs for the filter dropdown
-  const { data: jobs, isLoading: isLoadingJobs } = useQuery<Job[]>({
-    queryKey: ['/api/jobs'],
-  });
-  
-  // Fetch candidates based on filters
-  const { data: candidates, isLoading: isLoadingCandidates } = useQuery<Candidate[]>({
-    queryKey: ['/api/candidates'],
-  });
-  
-  // Reset pagination when filters change
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [jobFilter, statusFilter, searchQuery, itemsPerPage]);
+  const [search, setSearch] = useState(""); // what is sent to the server, after a short pause in typing
+  const [page, setPage] = useState(1);
+  const [perPage, setPerPage] = useState(12);
+  const [viewMode, setViewMode] = useState<"card" | "list">("list");
+  const [showAdd, setShowAdd] = useState(false);
+  const [viewId, setViewId] = useState<string | null>(null);
+  const { start, host } = useActionHost();
 
-  // Filter and sort candidates
-  const filteredCandidates = useMemo(() => {
-    if (!candidates) return [];
+  useEffect(() => { const t = setTimeout(() => setSearch(searchQuery.trim()), 300); return () => clearTimeout(t); }, [searchQuery]);
+  useEffect(() => { setPage(1); }, [jobFilter, statusFilter, search, perPage]);
 
-    // Start with all candidates, excluding those that appear in Final Approvals
-    let filtered = candidates.filter(candidate => !shouldExcludeFromRegularTab(candidate));
-    
-    // Apply job filter
-    if (jobFilter !== "all") {
-      filtered = filtered.filter(candidate => candidate.jobId.toString() === jobFilter);
-    }
-    
-    // Apply status filter
-    if (statusFilter !== "all") {
-      filtered = filtered.filter(candidate => {
-        // Normalize candidate status (handle legacy statuses)
-        const normalizedStatus = normalizeCandidateStatus(candidate.status);
-        return normalizedStatus === statusFilter;
-      });
-    }
-    
-    // Apply search filter
-    if (searchQuery.trim()) {
-      const query = searchQuery.toLowerCase().trim();
-      filtered = filtered.filter(candidate => 
-        candidate.name.toLowerCase().includes(query) || 
-        candidate.email.toLowerCase().includes(query) ||
-        (candidate.location && candidate.location.toLowerCase().includes(query))
-      );
-    }
-    
-    return filtered;
-  }, [candidates, jobFilter, statusFilter, searchQuery]);
-  
-  // Group candidates by job if no filters are applied
-  const groupedCandidates = useMemo(() => {
-    if (!filteredCandidates || !jobs) return [];
-    
-    // If filters are applied or we're not in grouped view mode, return flat list
-    if (jobFilter !== "all" || statusFilter !== "all" || searchQuery.trim()) {
-      return filteredCandidates;
-    }
-    
-    // Group by job and sort within each group by status
-    const jobGroups: Record<number, Candidate[]> = {};
-    
-    // Initialize job groups
-    jobs.forEach(job => {
-      jobGroups[job.id] = [];
-    });
-    
-    // Add candidates to their job groups
-    filteredCandidates.forEach(candidate => {
-      if (jobGroups[candidate.jobId]) {
-        jobGroups[candidate.jobId].push(candidate);
-      }
-    });
-    
-    // Sort candidates by status within each group
-    Object.keys(jobGroups).forEach(jobId => {
-      jobGroups[Number(jobId)] = sortCandidatesByStatus(jobGroups[Number(jobId)]);
-    });
-    
-    // Flatten for display but keep the grouping for rendering
-    const grouped: Candidate[] = [];
-    Object.values(jobGroups).forEach(group => {
-      grouped.push(...group);
-    });
-    
-    return grouped;
-  }, [filteredCandidates, jobs, jobFilter, statusFilter, searchQuery]);
-  
-  // Handle pagination
-  const paginatedCandidates = useMemo(() => {
-    const startIndex = (currentPage - 1) * itemsPerPage;
-    return groupedCandidates.slice(startIndex, startIndex + itemsPerPage);
-  }, [groupedCandidates, currentPage, itemsPerPage]);
-  
-  // Calculate total pages
-  const totalPages = Math.max(1, Math.ceil(groupedCandidates.length / itemsPerPage));
-  
-  // Get job title by ID
-  const getJobTitle = (jobId: number) => {
-    if (!jobs) return `Job ID: ${jobId}`;
-    const job = jobs.find(j => j.id === jobId);
-    return job ? job.title : `Job ID: ${jobId}`;
-  };
-  
-  // Reset all filters
-  const resetFilters = () => {
-    setJobFilter("all");
-    setStatusFilter("all");
-    setSearchQuery("");
-    setCurrentPage(1);
-  };
-  
-  // Determine if the current job has changed in list view (for group headers)
-  const isNewJobGroup = (index: number) => {
-    if (index === 0) return true;
-    if (paginatedCandidates[index].jobId !== paginatedCandidates[index - 1].jobId) return true;
-    return false;
-  };
-  
+  const { data: jobs } = useQuery<Job[]>({ queryKey: ["/api/jobs"] });
+
+  const params = new URLSearchParams({ limit: String(perPage), offset: String((page - 1) * perPage) });
+  if (statusFilter === "all") params.set("stage", "screening"); else params.set("status", statusFilter);
+  if (jobFilter !== "all") params.set("jobId", jobFilter);
+  if (search) params.set("q", search);
+  const { data, isLoading, isError, refetch } = useQuery<{ items: Candidate[]; total: number }>({ queryKey: [`/api/candidates?${params}`], placeholderData: keepPreviousData });
+  const items = data?.items ?? [];
+  const total = data?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / perPage));
+  useEffect(() => { if (data && page > totalPages) setPage(totalPages); }, [data, page, totalPages]);
+
+  const filtered = jobFilter !== "all" || statusFilter !== "all" || searchQuery !== "";
+  const reset = () => { setJobFilter("all"); setStatusFilter("all"); setSearchQuery(""); setPage(1); };
+  const canAdd = canEditCandidates(user?.role);
+
   return (
     <AppShell>
-      <TopBar 
-        title="Candidate Screener" 
-        showNewHiringButton={false}
-        showAddCandidateButton={true}
-        onAddCandidate={() => setShowAddCandidateForm(true)}
-      />
-      
-      {/* Add Candidate Form */}
-      <AddCandidateForm 
-        open={showAddCandidateForm} 
-        onOpenChange={setShowAddCandidateForm} 
-      />
-      
-      <div className="bg-white border-b border-slate-200">
-        {/* Top bar with filter toggle and view mode */}
-        <div className="px-4 sm:px-6 lg:px-8 py-3 flex justify-between items-center">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setShowFilters(!showFilters)}
-            className="text-slate-600"
-          >
-            <SlidersHorizontal className="h-4 w-4 mr-2" />
-            {showFilters ? 'Hide Filters' : 'Show Filters'}
-          </Button>
-          
-          <div className="flex space-x-2">
-            <Button
-              variant={viewMode === "card" ? "default" : "outline"}
-              size="icon"
-              onClick={() => setViewMode("card")}
-              className="h-8 w-8"
-            >
-              <Grid className="h-4 w-4" />
-            </Button>
-            <Button
-              variant={viewMode === "list" ? "default" : "outline"}
-              size="icon"
-              onClick={() => setViewMode("list")}
-              className="h-8 w-8"
-            >
-              <List className="h-4 w-4" />
-            </Button>
+      <div className="mx-auto w-full max-w-[1280px] px-4 pb-14 pt-5 sm:px-6 lg:px-8">
+        <header className="mb-6 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+          <div className="min-w-0">
+            <h1 className="lp-serif text-[34px] leading-none text-[var(--lp-ink)]">Candidates</h1>
+            <p className="mt-2 max-w-[62ch] text-[14px] leading-relaxed text-[var(--lp-muted)]">
+              People still being screened or interviewed.{data ? <> <span className="lp-tab font-medium text-[var(--lp-ink-2)]">{total}</span> {total === 1 ? "matches" : "match"} the current filters.</> : null}
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            <NotificationBell />
+            {canAdd && (
+              <button type="button" onClick={() => setShowAdd(true)} className="lp-focus inline-flex h-10 items-center gap-1.5 rounded-[3px] bg-[var(--lp-green)] px-4 text-[14px] font-medium text-[var(--lp-paper)] transition-colors hover:bg-[#173d2f]">
+                <Plus aria-hidden className="h-4 w-4" />Add candidate
+              </button>
+            )}
+          </div>
+        </header>
+        <AddCandidateForm open={showAdd} onOpenChange={setShowAdd} />
+
+        <div className="mb-4 grid gap-3 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
+          <div className="relative">
+            <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--lp-muted)]" />
+            <input
+              type="search" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} maxLength={100}
+              placeholder="Search by name or email" aria-label="Search candidates"
+              className="lp-focus h-10 w-full rounded-[3px] border border-[var(--lp-line-strong)] bg-[var(--lp-card)] pl-9 pr-3 text-[14px] text-[var(--lp-ink)] placeholder:text-[rgba(107,102,91,0.75)] focus:border-[var(--lp-green)]"
+            />
+          </div>
+          <select aria-label="Job" value={jobFilter} onChange={(e) => setJobFilter(e.target.value)} className={select}>
+            <option value="all">All jobs</option>
+            {(Array.isArray(jobs) ? jobs : []).map((j) => <option key={j.id} value={j.id}>{j.title}</option>)}
+          </select>
+          <select aria-label="Stage" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className={select}>
+            <option value="all">All screening stages</option>
+            {SCREENING_STATUSES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+          </select>
+          <div role="group" aria-label="Layout" className="flex rounded-[3px] border border-[var(--lp-line-strong)] bg-[var(--lp-card)] p-0.5">
+            {([["list", List, "List"], ["card", LayoutGrid, "Cards"]] as const).map(([v, Icon, label]) => (
+              <button key={v} type="button" aria-pressed={viewMode === v} onClick={() => setViewMode(v)}
+                className={`lp-focus inline-flex h-8 items-center gap-1.5 rounded-[2px] px-3 text-[13px] transition-colors ${viewMode === v ? "bg-[var(--lp-ink)] text-[var(--lp-paper)]" : "text-[var(--lp-muted)] hover:text-[var(--lp-ink)]"}`}>
+                <Icon aria-hidden className="h-4 w-4" />{label}
+              </button>
+            ))}
           </div>
         </div>
-        
-        {/* Filter section */}
-        {showFilters && (
-          <div className="px-4 sm:px-6 lg:px-8 py-4 border-t border-slate-200 bg-slate-50">
-            <div className="flex flex-col md:flex-row md:items-end space-y-3 md:space-y-0 md:space-x-4">
-              <div className="space-y-1">
-                <Label htmlFor="job-filter">Job Position</Label>
-                <Select 
-                  value={jobFilter} 
-                  onValueChange={setJobFilter}
-                >
-                  <SelectTrigger id="job-filter" className="w-full md:w-[200px]">
-                    <SelectValue placeholder="All Jobs" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All Jobs</SelectItem>
-                    {jobs?.map(job => (
-                      <SelectItem key={job.id} value={job.id.toString()}>
-                        {job.title}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              
-              <div className="space-y-1">
-                <Label htmlFor="status-filter">Candidate Status</Label>
-                <Select 
-                  value={statusFilter} 
-                  onValueChange={setStatusFilter}
-                >
-                  <SelectTrigger id="status-filter" className="w-full md:w-[240px]">
-                    <SelectValue placeholder="All Statuses" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All Statuses</SelectItem>
-                    {getStatusesForFilter().map(status => (
-                      <SelectItem key={status.value} value={status.value}>
-                        {status.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              
-              <div className="space-y-1 flex-1">
-                <Label htmlFor="search-query">Search Candidates</Label>
-                <div className="relative">
-                  <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-slate-500" />
-                  <Input
-                    id="search-query"
-                    placeholder="Search by name or email..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="pl-9"
-                  />
-                </div>
-              </div>
-              
-              <Button
-                variant="outline"
-                onClick={resetFilters}
-                className="mt-4 md:mt-0"
-              >
-                <RotateCcw className="h-4 w-4 mr-2" />
-                Reset Filters
-              </Button>
-            </div>
-          </div>
+        {filtered && (
+          <p className="mb-3 text-[13px] text-[var(--lp-muted)]">
+            Filters are on. <button type="button" onClick={reset} className="lp-focus lp-link inline-flex items-center gap-1 font-medium text-[var(--lp-green)]"><RotateCcw aria-hidden className="h-3.5 w-3.5" />Clear filters</button>
+          </p>
         )}
-      </div>
-      
-      {/* Content area */}
-      <div className="px-4 sm:px-6 lg:px-8 py-6 bg-slate-50 min-h-screen">
-        {isLoadingCandidates ? (
-          <div className="flex justify-center py-12">
-            <Loader2 className="h-8 w-8 animate-spin text-primary" />
+
+        {isLoading && !data ? (
+          <div aria-busy="true" aria-label="Loading candidates" className="space-y-px overflow-hidden rounded-[4px] border border-[var(--lp-line)] bg-[var(--lp-line)]">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <div key={i} className="flex items-center gap-3 bg-[var(--lp-card)] px-5 py-3.5">
+                <div className="h-9 w-9 animate-pulse rounded-full bg-[rgba(22,20,15,0.08)] motion-reduce:animate-none" />
+                <div className="flex-1 space-y-2"><div className="h-4 w-48 animate-pulse rounded-[2px] bg-[rgba(22,20,15,0.08)] motion-reduce:animate-none" /><div className="h-3 w-36 animate-pulse rounded-[2px] bg-[rgba(22,20,15,0.06)] motion-reduce:animate-none" /></div>
+              </div>
+            ))}
           </div>
-        ) : groupedCandidates.length === 0 ? (
-          <div className="text-center py-8 text-muted-foreground">
-            <p className="mb-4">No candidates found matching the current filters.</p>
-            <Button variant="outline" onClick={resetFilters}>
-              <RotateCcw className="h-4 w-4 mr-2" />
-              Reset Filters
-            </Button>
+        ) : isError ? (
+          <div role="alert" className="rounded-[4px] border border-[var(--lp-line)] bg-[var(--lp-card)] px-5 py-8">
+            <p className="text-[15px] text-[var(--lp-signal)]">Candidates could not be loaded.</p>
+            <button type="button" onClick={() => void refetch()} className="lp-focus lp-link mt-2 text-[14px] font-medium text-[var(--lp-green)]">Try again</button>
+          </div>
+        ) : items.length === 0 ? (
+          <div className="rounded-[4px] border border-dashed border-[var(--lp-line-strong)] px-6 py-14 text-center">
+            <p className="lp-serif text-[28px] leading-tight">{filtered ? "No one matches" : "No candidates yet"}</p>
+            <p className="mx-auto mt-2 max-w-[46ch] text-[14px] leading-relaxed text-[var(--lp-muted)]">
+              {filtered ? "Try a different job, stage or search." : "Candidates appear here when they apply through a job's application link, or when you add them yourself."}
+            </p>
+            {filtered && <button type="button" onClick={reset} className="lp-focus mt-5 inline-flex h-10 items-center gap-2 rounded-[3px] border border-[var(--lp-line-strong)] bg-[var(--lp-card)] px-4 text-[14px] font-medium hover:border-[var(--lp-ink)]"><RotateCcw aria-hidden className="h-4 w-4" />Clear filters</button>}
           </div>
         ) : (
           <>
-            {/* Card View */}
-            {viewMode === "card" && (
-              <div className="grid grid-cols-1 gap-6 lg:grid-cols-2 xl:grid-cols-3">
-                {paginatedCandidates.map((candidate, index) => (
-                  <div key={candidate.id}>
-                    {/* Job Group Header (only in all/all view) */}
-                    {jobFilter === "all" && statusFilter === "all" && isNewJobGroup(index) && (
-                      <h3 className="text-lg font-medium mb-3 text-slate-800 flex items-center">
-                        {getJobTitle(candidate.jobId)}
-                        <Badge className="ml-2 bg-primary/10 text-primary text-xs">
-                          {groupedCandidates.filter(c => c.jobId === candidate.jobId).length} candidates
-                        </Badge>
-                      </h3>
-                    )}
-                    <CandidateCard 
-                      candidate={candidate} 
-                    />
-                  </div>
-                ))}
+            {viewMode === "card" ? (
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+                {items.map((c) => <CandidateCard key={c.id} candidate={c} onView={setViewId} onAction={start} />)}
               </div>
-            )}
-            
-            {/* List View */}
-            {viewMode === "list" && (
-              <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-                <table className="min-w-full divide-y divide-slate-200">
-                  <thead className="bg-slate-50">
-                    <tr>
-                      <th scope="col" className="px-4 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">
-                        Candidate
-                      </th>
-                      <th scope="col" className="px-4 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">
-                        Job Position
-                      </th>
-                      <th scope="col" className="px-4 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">
-                        Status
-                      </th>
-                      <th scope="col" className="px-4 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">
-                        Assessment
-                      </th>
-                      <th scope="col" className="px-4 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">
-                        Match Score
-                      </th>
-                      <th scope="col" className="px-4 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">
-                        Applied On
-                      </th>
-                      <th scope="col" className="px-4 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">
-                        Rating
-                      </th>
-                      <th scope="col" className="px-4 py-3 text-right text-xs font-medium text-slate-500 uppercase tracking-wider">
-                        Actions
-                      </th>
+            ) : (
+              <div className="overflow-hidden rounded-[4px] border border-[var(--lp-line)] bg-[var(--lp-card)]">
+                <table className="w-full text-left">
+                  <caption className="sr-only">Candidates</caption>
+                  <thead>
+                    <tr className="border-b border-[var(--lp-line)] text-[12px] text-[var(--lp-muted)]">
+                      <th scope="col" className="px-5 py-3 font-normal">Candidate</th>
+                      <th scope="col" className="hidden px-3 py-3 font-normal lg:table-cell">Job</th>
+                      <th scope="col" className="hidden px-3 py-3 font-normal md:table-cell">Stage</th>
+                      <th scope="col" className="hidden px-3 py-3 font-normal xl:table-cell">Job match</th>
+                      <th scope="col" className="hidden px-3 py-3 font-normal sm:table-cell">Applied</th>
+                      <th scope="col" className="w-14 px-3 py-3"><span className="sr-only">Actions</span></th>
                     </tr>
                   </thead>
-                  <tbody>
-                    {paginatedCandidates.map((candidate, index) => (
-                      <CandidateListItem 
-                        key={candidate.id} 
-                        candidate={candidate}
-                        index={index}
-                      />
-                    ))}
-                  </tbody>
+                  <tbody>{items.map((c) => <CandidateListItem key={c.id} candidate={c} onView={setViewId} onAction={start} />)}</tbody>
                 </table>
               </div>
             )}
-            
-            {/* Pagination Control */}
-            <div className="mt-6 flex flex-col sm:flex-row items-center justify-between">
-              <div className="text-sm text-slate-700 mb-4 sm:mb-0">
-                Showing <span className="font-medium">{Math.min(groupedCandidates.length, 1 + (currentPage - 1) * itemsPerPage)}</span> to{" "}
-                <span className="font-medium">{Math.min(groupedCandidates.length, currentPage * itemsPerPage)}</span> of{" "}
-                <span className="font-medium">{groupedCandidates.length}</span> candidates
-              </div>
-              
-              <div className="flex items-center space-x-4">
-                <div className="flex items-center space-x-2">
-                  <Label htmlFor="per-page" className="whitespace-nowrap">Per Page</Label>
-                  <Select 
-                    value={itemsPerPage.toString()} 
-                    onValueChange={(value) => setItemsPerPage(parseInt(value))}
-                  >
-                    <SelectTrigger id="per-page" className="w-[70px]">
-                      <SelectValue placeholder="10" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="5">5</SelectItem>
-                      <SelectItem value="10">10</SelectItem>
-                      <SelectItem value="20">20</SelectItem>
-                      <SelectItem value="50">50</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                
-                <div className="flex items-center space-x-2">
-                  <Button
-                    variant="outline"
-                    size="icon"
-                    onClick={() => setCurrentPage(Math.max(1, currentPage - 1))}
-                    disabled={currentPage <= 1}
-                    className="h-8 w-8"
-                  >
-                    <ArrowLeft className="h-4 w-4" />
-                  </Button>
-                  <span className="text-sm">
-                    Page {currentPage} of {totalPages}
-                  </span>
-                  <Button
-                    variant="outline"
-                    size="icon"
-                    onClick={() => setCurrentPage(Math.min(totalPages, currentPage + 1))}
-                    disabled={currentPage >= totalPages}
-                    className="h-8 w-8"
-                  >
-                    <ArrowRight className="h-4 w-4" />
-                  </Button>
+
+            <div className="mt-5 flex flex-col items-center justify-between gap-4 sm:flex-row">
+              <p className="text-[13px] text-[var(--lp-muted)]" aria-live="polite">
+                Showing <span className="lp-tab font-medium text-[var(--lp-ink-2)]">{(page - 1) * perPage + 1}</span> to <span className="lp-tab font-medium text-[var(--lp-ink-2)]">{Math.min(total, page * perPage)}</span> of <span className="lp-tab font-medium text-[var(--lp-ink-2)]">{total}</span>
+              </p>
+              <div className="flex items-center gap-4">
+                <label className="flex items-center gap-2 text-[13px] text-[var(--lp-muted)]">Per page
+                  <select value={perPage} onChange={(e) => setPerPage(parseInt(e.target.value))} className={`${field} lp-focus !h-9 !w-[72px] !px-2 !text-[13px]`}>
+                    {[6, 12, 24, 48].map((n) => <option key={n} value={n}>{n}</option>)}
+                  </select>
+                </label>
+                <div className="flex items-center gap-1">
+                  <button type="button" onClick={() => setPage(Math.max(1, page - 1))} disabled={page <= 1} aria-label="Previous page" className="lp-focus inline-flex h-9 w-9 items-center justify-center rounded-[3px] border border-[var(--lp-line-strong)] bg-[var(--lp-card)] disabled:opacity-40"><ArrowLeft aria-hidden className="h-4 w-4" /></button>
+                  <span className="lp-tab px-2 text-[13px] text-[var(--lp-ink-2)]">Page {page} of {totalPages}</span>
+                  <button type="button" onClick={() => setPage(Math.min(totalPages, page + 1))} disabled={page >= totalPages} aria-label="Next page" className="lp-focus inline-flex h-9 w-9 items-center justify-center rounded-[3px] border border-[var(--lp-line-strong)] bg-[var(--lp-card)] disabled:opacity-40"><ArrowRight aria-hidden className="h-4 w-4" /></button>
                 </div>
               </div>
             </div>
           </>
         )}
       </div>
+
+      {viewId && <CandidateDetailDialog candidateId={viewId} isOpen onClose={() => setViewId(null)} />}
+      {host}
     </AppShell>
   );
 }

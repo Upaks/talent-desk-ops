@@ -1,47 +1,25 @@
-import { Button } from "@/components/ui/button";
-import { Menu, X } from "lucide-react";
-import { useState } from "react";
+import { Menu } from "lucide-react";
+import { useCallback, useRef, useState } from "react";
 import Sidebar from "./sidebar";
 
-interface MobileHeaderProps {
-  title: string;
-}
-
-export default function MobileHeader({ title }: MobileHeaderProps) {
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  
-  const toggleMobileMenu = () => {
-    setMobileMenuOpen(!mobileMenuOpen);
-  };
-  
-  const closeMobileMenu = () => {
-    setMobileMenuOpen(false);
-  };
-  
+export default function MobileHeader({ title }: { title: string }) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const close = useCallback(() => { setOpen(false); trigger.current?.focus(); }, []);
   return (
     <>
-      <div className="md:hidden bg-sidebar text-sidebar-foreground">
+      <div className="lp-root md:hidden border-b border-[var(--lp-line)] bg-[var(--lp-paper-2)]">
         <div className="flex items-center justify-between px-4 py-3">
-          <h1 className="text-lg font-semibold">HireOS</h1>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-sidebar-foreground/70 hover:text-sidebar-foreground hover:bg-sidebar-accent"
-            onClick={toggleMobileMenu}
-          >
-            {!mobileMenuOpen && (
-              <Menu className="h-6 w-6" />
-            )}
-          </Button>
+          <span className="inline-flex items-baseline gap-2">
+            <span aria-hidden className="inline-block h-[11px] w-[11px] bg-[var(--lp-green)]" />
+            <span className="lp-serif text-[24px] leading-none">{title}</span>
+          </span>
+          <button type="button" ref={trigger} onClick={() => setOpen(true)} aria-label="Open menu" aria-expanded={open} className="lp-focus rounded-[3px] p-2 text-[var(--lp-ink)]">
+            <Menu className="h-6 w-6" />
+          </button>
         </div>
       </div>
-      
-      {mobileMenuOpen && (
-        <Sidebar 
-          mobileMenuOpen={mobileMenuOpen} 
-          onCloseMobileMenu={closeMobileMenu} 
-        />
-      )}
+      {open && <Sidebar mobileMenuOpen onCloseMobileMenu={close} />}
     </>
   );
 }

@@ -1,219 +1,156 @@
-import { useRoute, useLocation } from "wouter";
-import { useQuery } from "@tanstack/react-query";
-import { apiRequest } from "@/lib/queryClient";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { ArrowLeft, Loader2, Download, Search } from "lucide-react";
-import { useState, useMemo } from "react";
+import { useEffect, useState } from "react";
+import { Link, useRoute } from "wouter";
+import { useQuery, keepPreviousData } from "@tanstack/react-query";
+import { format } from "date-fns";
+import { ArrowLeft, ChevronLeft, ChevronRight, Download, Loader2, Pencil, Search, X } from "lucide-react";
+import AppShell from "@/components/layout/app-shell";
+import NotificationBell from "@/components/notifications/notification-bell";
+import { apiJson } from "@/lib/queryClient";
+import { useToast } from "@/hooks/use-toast";
+import { Avatar, StagePill } from "@/components/candidates/candidate-ui";
+import { btnOutline, btnPrimary } from "@/components/jobs/jobs-ui";
+import type { FormTemplate } from "@/components/forms/form-types";
 
-interface FormTemplate {
-  id: number;
-  name: string;
-  description?: string;
-}
+/** One application made with this form (the server sends one flat row per person). */
+interface FormResponse { id: string; name: string; email: string; status: string; jobTitle: string; createdAt: string }
+interface Page { items: FormResponse[]; total: number }
 
-interface Candidate {
-  id: number;
-  name: string;
-  email: string;
-  phone?: string | null;
-  status: string;
-  createdAt: string;
-}
+const PAGE = 50;
+const day = (s: string) => { try { return format(new Date(s), "d MMM yyyy"); } catch { return s; } };
 
-interface FormResponse {
-  candidate: Candidate;
-  jobTitle: string;
-}
-
-function formatDate(s: string) {
-  try {
-    return new Date(s).toLocaleDateString(undefined, {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-    });
-  } catch {
-    return s;
-  }
-}
-
-function exportToCsv(responses: FormResponse[]) {
+function exportToCsv(responses: FormResponse[], file: string) {
   const headers = ["Name", "Email", "Job", "Submitted", "Status"];
-  const rows = responses.map((r) => [
-    r.candidate.name,
-    r.candidate.email,
-    r.jobTitle,
-    formatDate(r.candidate.createdAt),
-    r.candidate.status,
-  ]);
-  const csv = [headers.join(","), ...rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(","))].join("\n");
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
+  const rows = responses.map((r) => [r.name, r.email, r.jobTitle, day(r.createdAt), r.status]);
+  // a cell that starts like a formula would run when the file is opened in a spreadsheet: make it plain text
+  const safe = (c: unknown) => { const t = String(c ?? ""); return /^[\s=+\-@|]/.test(t) ? "'" + t : t; };
+  const csv = [headers.join(","), ...rows.map((r) => r.map((c) => `"${safe(c).replace(/"/g, '""')}"`).join(","))].join("\n");
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
   const a = document.createElement("a");
-  a.href = url;
-  a.download = `form-responses-${Date.now()}.csv`;
-  a.click();
-  URL.revokeObjectURL(url);
+  a.href = url; a.download = `${file}.csv`; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export default function FormResponsesPage() {
   const [, params] = useRoute("/forms/:id/responses");
-  const [, setLocation] = useLocation();
-  const formId = params?.id ? parseInt(params.id) : null;
+  const formId = params?.id ?? null;
+  const { toast } = useToast();
   const [search, setSearch] = useState("");
+  const [term, setTerm] = useState("");
+  const [page, setPage] = useState(0);
+  const [exporting, setExporting] = useState(false);
+  useEffect(() => { const t = setTimeout(() => { setTerm(search.trim()); setPage(0); }, 300); return () => clearTimeout(t); }, [search]);
 
-  const { data: template, isLoading: loadingTemplate } = useQuery<FormTemplate>({
-    queryKey: [`/api/form-templates/${formId}`],
-    queryFn: async () => {
-      const res = await apiRequest("GET", `/api/form-templates/${formId!}`);
-      return res.json();
-    },
-    enabled: !!formId,
-  });
+  const { data: form, isError: formError } = useQuery<FormTemplate>({ queryKey: [`/api/form-templates/${formId}`], enabled: !!formId });
+  const url = `/api/form-templates/${formId}/responses?limit=${PAGE}&offset=${page * PAGE}${term ? `&q=${encodeURIComponent(term)}` : ""}`;
+  const { data, isLoading, isError, isFetching, refetch } = useQuery<Page>({ queryKey: [url], enabled: !!formId, placeholderData: keepPreviousData, staleTime: 0 });
+  const rows = data?.items ?? [];
+  const total = data?.total ?? 0;
+  const pages = Math.max(1, Math.ceil(total / PAGE));
+  useEffect(() => { if (data && page > 0 && page >= pages) setPage(pages - 1); }, [data, page, pages]);
 
-  const { data: responses = [], isLoading: loadingResponses } = useQuery<FormResponse[]>({
-    queryKey: [`/api/form-templates/${formId}/responses`],
-    queryFn: async () => {
-      const res = await apiRequest("GET", `/api/form-templates/${formId!}/responses`);
-      return res.json();
-    },
-    enabled: !!formId,
-  });
-
-  const filtered = useMemo(() => {
-    if (!search.trim()) return responses;
-    const q = search.toLowerCase();
-    return responses.filter(
-      (r) =>
-        r.candidate.name.toLowerCase().includes(q) ||
-        r.candidate.email.toLowerCase().includes(q) ||
-        r.jobTitle.toLowerCase().includes(q)
-    );
-  }, [responses, search]);
-
-  const handleBack = () => setLocation(formId ? `/forms/${formId}/edit` : "/forms");
-
-  if (!formId) {
-    return (
-      <div className="fixed inset-0 z-50 bg-gray-50 flex items-center justify-center">
-        <p className="text-slate-600">Invalid form.</p>
-      </div>
-    );
+  // the file holds everything that matches the search, not only the page on screen (capped at 5,000 rows)
+  async function exportAll() {
+    setExporting(true);
+    try {
+      const all: FormResponse[] = [];
+      for (let off = 0; off < 5000; off += 200) {
+        const r = await apiJson<Page>("GET", `/api/form-templates/${formId}/responses?limit=200&offset=${off}${term ? `&q=${encodeURIComponent(term)}` : ""}`);
+        all.push(...r.items);
+        if (all.length >= r.total || r.items.length === 0) break;
+      }
+      exportToCsv(all, `responses-${(form?.name ?? "form").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "form"}`);
+      if (all.length < total) toast({ title: "Only the first 5,000 responses were exported", description: "Use the search to export the rest in parts." });
+    } catch { toast({ title: "The export failed", description: "Please try again.", variant: "destructive" }); }
+    finally { setExporting(false); }
   }
 
-  const isLoading = loadingTemplate || loadingResponses;
+  if (!formId) return <AppShell><div className="px-6 py-20 text-center"><h1 className="lp-serif text-[34px]">This link is not valid.</h1><Link href="/forms" className={`${btnPrimary} mt-5`}>Back to forms</Link></div></AppShell>;
 
   return (
-    <div className="fixed inset-0 z-50 bg-gray-50 flex flex-col">
-      <div className="bg-white border-b border-gray-200 px-4 sm:px-6 py-3 flex items-center justify-between gap-4 shrink-0">
-        <div className="flex items-center gap-2 sm:gap-4 min-w-0">
-          <Button variant="ghost" size="sm" onClick={handleBack} className="shrink-0">
-            <ArrowLeft className="h-4 w-4 sm:mr-2" />
-            <span className="hidden sm:inline">Back to form</span>
-          </Button>
+    <AppShell>
+      <div className="mx-auto w-full max-w-[1180px] px-4 pb-14 pt-5 sm:px-6 lg:px-8">
+        <nav aria-label="Breadcrumb" className="mb-4">
+          <Link href="/forms" className="lp-focus lp-link inline-flex items-center gap-1.5 text-[13px] text-[var(--lp-muted)] hover:text-[var(--lp-ink)]"><ArrowLeft aria-hidden className="h-3.5 w-3.5" />All forms</Link>
+        </nav>
+        <header className="mb-6 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
           <div className="min-w-0">
-            <h1 className="text-lg sm:text-xl font-bold text-gray-900 truncate">
-              Responses {template ? `– ${template.name}` : ""}
-            </h1>
-            <p className="text-xs text-gray-500 hidden sm:block">
-              Submissions from applicants who used this form
+            <h1 className="lp-serif text-[34px] leading-none text-[var(--lp-ink)]">Responses</h1>
+            <p className="mt-2 max-w-[62ch] text-[14px] leading-relaxed text-[var(--lp-muted)]">
+              {formError ? "This form could not be found." : <>People who applied through <span className="font-medium text-[var(--lp-ink)]">{form?.name ?? "this form"}</span>. Open someone under Candidates to move them through hiring.</>}
             </p>
           </div>
-        </div>
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="relative hidden sm:block">
-            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search name, email, job…"
-              className="pl-8 w-48"
-            />
+          <div className="flex items-center gap-3">
+            <NotificationBell />
+            <Link href={`/forms/${formId}/edit`} className={`${btnOutline} !h-10`}><Pencil aria-hidden className="h-4 w-4" />Edit form</Link>
+            <button type="button" onClick={exportAll} disabled={total === 0 || exporting} className={`${btnOutline} !h-10`}>
+              {exporting ? <><Loader2 aria-hidden className="h-4 w-4 animate-spin" />Preparing…</> : <><Download aria-hidden className="h-4 w-4" />Download CSV</>}
+            </button>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => exportToCsv(filtered)}
-            disabled={filtered.length === 0}
-          >
-            <Download className="h-4 w-4 mr-2" />
-            Export CSV
-          </Button>
-        </div>
-      </div>
+        </header>
 
-      <div className="flex-1 overflow-auto p-4 sm:p-6">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--lp-line)] pb-3">
+          <p className="lp-tab text-[14px] text-[var(--lp-ink-2)]" role="status" aria-live="polite">
+            {isLoading ? "Loading…" : <><span className="lp-serif text-[26px] leading-none text-[var(--lp-ink)]">{total}</span> <span className="ml-1">{total === 1 ? "person" : "people"}{term ? " match your search" : " applied"}</span>{isFetching && <Loader2 aria-hidden className="ml-2 inline h-3.5 w-3.5 animate-spin text-[var(--lp-muted)]" />}</>}
+          </p>
+          <div className="relative w-full sm:w-72">
+            <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--lp-muted)]" />
+            <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search responses" placeholder="Search name, email or job"
+              className="lp-focus h-10 w-full rounded-[3px] border border-[var(--lp-line-strong)] bg-[var(--lp-card)] pl-9 pr-9 text-[14px] placeholder:text-[rgba(107,102,91,0.75)] focus-visible:border-[var(--lp-green)]" />
+            {search && <button type="button" onClick={() => setSearch("")} aria-label="Clear search" className="lp-focus absolute right-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-[3px] text-[var(--lp-muted)] hover:text-[var(--lp-ink)]"><X aria-hidden className="h-4 w-4" /></button>}
+          </div>
+        </div>
+
         {isLoading ? (
-          <div className="flex items-center justify-center py-12">
-            <Loader2 className="h-8 w-8 animate-spin text-slate-400" />
+          <div role="status" aria-label="Loading responses" className="divide-y divide-[var(--lp-line)] border-b border-[var(--lp-line)]">
+            {[0, 1, 2, 3, 4].map((i) => <div key={i} className="flex items-center gap-3 py-4"><div className="h-9 w-9 animate-pulse rounded-full bg-[var(--lp-paper-2)]" /><div className="space-y-2"><div className="h-3.5 w-40 animate-pulse rounded bg-[var(--lp-paper-2)]" /><div className="h-3 w-56 animate-pulse rounded bg-[var(--lp-paper-2)]" /></div></div>)}
+          </div>
+        ) : isError ? (
+          <div role="alert" className="border-b border-[var(--lp-line)] py-14 text-center">
+            <p className="text-[15px] font-medium">The responses could not be loaded.</p>
+            <button type="button" onClick={() => refetch()} className={`${btnPrimary} mt-4`}>Try again</button>
+          </div>
+        ) : rows.length === 0 ? (
+          <div className="border-b border-[var(--lp-line)] py-16 text-center">
+            {term ? <>
+              <p className="text-[15px] font-medium">No one matches “{term}”.</p>
+              <button type="button" onClick={() => setSearch("")} className="lp-focus lp-link mt-2 text-[14px] font-medium text-[var(--lp-green)]">Clear the search</button>
+            </> : <>
+              <h2 className="lp-serif text-[32px] leading-tight">No one has applied yet</h2>
+              <p className="mx-auto mt-2 max-w-[46ch] text-[14px] leading-relaxed text-[var(--lp-muted)]">Applications arrive through the application link of a job that uses this form. Open the form and choose Share to copy it.</p>
+              <Link href={`/forms/${formId}/edit`} className={`${btnPrimary} mt-5`}>Open the form</Link>
+            </>}
           </div>
         ) : (
-          <Card>
-            <CardHeader>
-              <CardTitle>Submissions</CardTitle>
-              <CardDescription>
-                {responses.length} response{responses.length !== 1 ? "s" : ""}
-                {search.trim() && ` (${filtered.length} matching search)`}
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="sm:hidden mb-4">
-                <Input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search…"
-                />
-              </div>
-              {filtered.length === 0 ? (
-                <div className="py-12 text-center text-slate-500">
-                  {responses.length === 0
-                    ? "No submissions yet. Share the apply link from a job that uses this form."
-                    : "No responses match your search."}
-                </div>
-              ) : (
-                <div className="rounded-md border overflow-x-auto">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Name</TableHead>
-                        <TableHead>Email</TableHead>
-                        <TableHead>Job</TableHead>
-                        <TableHead>Submitted</TableHead>
-                        <TableHead>Status</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {filtered.map((r) => (
-                        <TableRow key={r.candidate.id}>
-                          <TableCell className="font-medium">{r.candidate.name}</TableCell>
-                          <TableCell>{r.candidate.email}</TableCell>
-                          <TableCell>{r.jobTitle}</TableCell>
-                          <TableCell>{formatDate(r.candidate.createdAt)}</TableCell>
-                          <TableCell>
-                            <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-                              {r.candidate.status}
-                            </span>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
+          <>
+            <div className="lp-mono hidden grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_8rem_11rem] gap-4 px-1 pb-2 text-[11px] text-[var(--lp-muted)] md:grid">
+              <span>Applicant</span><span>Job</span><span>Applied</span><span>Stage</span>
+            </div>
+            <ul className={`divide-y divide-[var(--lp-line)] border-y border-[var(--lp-line)] transition-opacity ${isFetching ? "opacity-70" : ""}`}>
+              {rows.map((r) => (
+                <li key={r.id} className="grid grid-cols-1 items-center gap-x-4 gap-y-1.5 px-1 py-3.5 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_8rem_11rem]">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <Avatar name={r.name} size={36} />
+                    <div className="min-w-0"><p className="truncate text-[14px] font-medium">{r.name}</p><p className="truncate text-[13px] text-[var(--lp-muted)]">{r.email}</p></div>
+                  </div>
+                  <p className="truncate text-[14px] text-[var(--lp-ink-2)]"><span className="sr-only">Job: </span>{r.jobTitle}</p>
+                  <p className="lp-tab text-[13px] text-[var(--lp-muted)]"><span className="sr-only">Applied: </span>{day(r.createdAt)}</p>
+                  <div><StagePill status={r.status} /></div>
+                </li>
+              ))}
+            </ul>
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+              <Link href="/candidates" className="lp-focus lp-link text-[14px] font-medium text-[var(--lp-green)]">Go to Candidates</Link>
+              {total > PAGE && (
+                <div className="flex items-center gap-3">
+                  <button type="button" className={btnOutline} disabled={page === 0} onClick={() => setPage(page - 1)}><ChevronLeft aria-hidden className="h-4 w-4" />Previous</button>
+                  <span className="lp-tab text-[13px] text-[var(--lp-muted)]">Page {page + 1} of {pages}</span>
+                  <button type="button" className={btnOutline} disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>Next<ChevronRight aria-hidden className="h-4 w-4" /></button>
                 </div>
               )}
-            </CardContent>
-          </Card>
+            </div>
+          </>
         )}
       </div>
-    </div>
+    </AppShell>
   );
 }

@@ -8,6 +8,7 @@ import { ProtectedRoute } from "@/lib/protected-route";
 
 import NotFound from "@/pages/not-found";
 import AuthPage from "@/pages/auth-page";
+import AuthCompletePage from "@/pages/auth-complete";
 import LandingPage from "@/pages/landing";
 import Dashboard from "@/pages/dashboard";
 import Jobs from "@/pages/jobs";
@@ -17,8 +18,6 @@ import InterviewGrading from "@/pages/interview-grading";
 import CooReview from "@/pages/coo-review";
 import Analytics from "@/pages/analytics";
 import Settings from "@/pages/settings";
-import AdminPage from "@/pages/admin";
-import CRMSyncPage from "@/pages/crm-sync";
 import Forms from "@/pages/forms";
 import FormBuilderPage from "@/pages/form-builder-page";
 import FormResponsesPage from "@/pages/form-responses-page";
@@ -104,21 +103,7 @@ function Router() {
       <ProtectedRoute 
         path="/settings" 
         component={Settings}
-        roles={[UserRoles.COO, UserRoles.CEO, UserRoles.DIRECTOR, UserRoles.ADMIN]}
-      />
-      
-      {/* Admin Telemetry Page for admins only */}
-      <ProtectedRoute 
-        path="/admin" 
-        component={AdminPage}
-        roles={[UserRoles.ADMIN]}
-      />
-      
-      {/* CRM Sync Page for COO, CEO, Director and Admin only */}
-      <ProtectedRoute 
-        path="/crm-sync" 
-        component={CRMSyncPage}
-        roles={[UserRoles.COO, UserRoles.CEO, UserRoles.DIRECTOR, UserRoles.ADMIN]}
+        roles={[UserRoles.COO, UserRoles.CEO, UserRoles.ADMIN]}
       />
       
       {/* Integrations page - accessible to all authenticated users */}
@@ -151,10 +136,11 @@ function Router() {
       
       {/* Public routes - no authentication required */}
       <Route path="/auth" component={AuthPage} />
+      <Route path="/auth/complete" component={AuthCompletePage} />
       <Route path="/apply/:jobId" component={ApplyPage} />
       <Route path="/accept-offer/:token" component={AcceptOfferPage} />
       <Route path="/invite/:token" component={AcceptInvitePage} />
-      <Route path="/book/:userId" component={BookPage} />
+      <Route path="/book/:slug" component={BookPage} />
       
       <Route component={NotFound} />
     </Switch>

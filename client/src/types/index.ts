@@ -8,121 +8,127 @@ export interface User {
   createdAt: string;
 }
 
+export type JobStatus = "draft" | "review" | "active" | "closed";
+
+/** A job as the new API returns it (ids are UUID strings, skills is a list). */
 export interface Job {
-  id: number;
+  id: string;
+  jobNumber: number;
   title: string;
-  suggestedTitle?: string;
-  description: string;
-  type: string;
-  department?: string;
-  urgency?: string;
-  skills?: string;
-  teamContext?: string;
-  status: string;
-  hiPeopleLink?: string;
-  expressReview?: boolean;
-  submitterId?: number;
-  postedDate?: string | null;
+  suggestedTitle: string | null;
+  description: string | null;
+  employmentType: string | null;
+  department: string | null;
+  urgency: string | null;
+  skills: string[];
+  teamContext: string | null;
+  status: JobStatus;
+  hipeopleLink: string | null;
+  expressReview: boolean;
+  submittedBy: string | null;
+  formTemplateId: string | null;
+  postedAt: string | null;
+  closedAt: string | null;
   createdAt: string;
   updatedAt: string;
   candidateCount?: number;
 }
 
 export interface JobPlatform {
-  id: number;
-  jobId: number;
+  id: string;
+  jobId: string;
   platform: string;
-  platformJobId?: string;
-  postUrl?: string;
+  platformJobId?: string | null;
+  postUrl?: string | null;
   status: string;
-  errorMessage?: string;
+  errorMessage?: string | null;
   createdAt: string;
   updatedAt: string;
 }
 
+export type CandidateStatusValue =
+  | "application_submitted" | "assessment_sent" | "assessment_completed" | "interview_1_sent" | "interview_1_scheduled"
+  | "interview_1_completed" | "interview_2_scheduled" | "interview_2_completed" | "talent_pool" | "offer_sent" | "offer_accepted" | "rejected";
+
+export interface Assessment { score: string | null; percentile: string | null; link: string | null; completedAt: string | null }
+
+/** A candidate as the server returns it (list rows carry fewer fields than the detail view). */
 export interface Candidate {
-  id: number;
-  jobId: number;
+  id: string;
+  jobId: string | null;
+  jobTitle?: string | null;
   name: string;
   email: string;
-  phone?: string;
-  location?: string;
-  resumeUrl?: string;
-  source?: string;
-  status: string;
-  finalDecisionStatus?: "pending" | "offer_sent" | "rejected" | "talent_pool";
-  hiPeopleScore?: number;
-  hiPeoplePercentile?: number;
-  hiPeopleCompletedAt?: string;
-  // Evaluation criteria scores (0-5)
-  technicalProficiency?: number;
-  leadershipInitiative?: number;
-  problemSolving?: number;
-  communicationSkills?: number;
-  culturalFit?: number;
-  skills?: any;
-  experienceYears?: number;
-  expectedSalary?: string;
-  notes?: string;
-  matchScore?: number;
-  parsedResumeData?: any;
+  phone?: string | null;
+  location?: string | null;
+  source?: string | null;
+  status: CandidateStatusValue;
+  finalDecision: "pending" | "offer" | "talent_pool" | "rejected";
+  skills: string[];
+  experienceYears?: number | null;
+  expectedSalary?: string | null;
+  notes?: string | null;
+  matchScore?: number | null;
+  lastInterviewAt?: string | null;
+  hasResume?: boolean;
+  hasResumeFile?: boolean;
+  resumeLink?: string | null;
+  parsedResume?: any;
+  /** The answers given on the application form, keyed by question id (empty for people added by hand). */
+  applicationData?: Record<string, unknown> | null;
+  job?: { id: string; title: string; jobNumber?: string | null; status: string } | null;
+  assessment?: Assessment | null;
   createdAt: string;
   updatedAt: string;
-  ghlContactId?: string;
-  job?: Job;
 }
 
+export type InterviewStatus = "pending" | "scheduled" | "completed" | "no_show" | "cancelled";
+export type EvaluationCriterion = "technical" | "communication" | "problem_solving" | "cultural_fit" | "leadership";
+export type EvaluationRating = "Strong Hire" | "Hire" | "Neutral" | "Do Not Hire" | "Strong Do Not Hire";
+
+/** One row of GET /api/interviews (candidateName and interviewerName are joined in; notes are blank for people who may not see them). */
 export interface Interview {
-  id: number;
-  candidateId: number;
-  scheduledDate?: string;
-  conductedDate?: string;
-  interviewerId?: number;
-  type: string;
-  videoUrl?: string;
-  status: string;
-  notes?: string;
+  id: string;
+  candidateId: string;
+  candidateName?: string | null;
+  interviewerId: string | null;
+  interviewerName?: string | null;
+  type: "phone" | "video" | "onsite";
+  status: InterviewStatus;
+  scheduledAt: string | null;
+  conductedAt: string | null;
+  videoUrl: string | null;
+  notes: string | null;
   createdAt: string;
-  updatedAt: string;
-  candidate?: Candidate;
-  interviewer?: User;
-  evaluation?: Evaluation;
 }
 
 export interface Evaluation {
-  id: number;
-  interviewId: number;
-  technicalScore?: number;
-  communicationScore?: number;
-  problemSolvingScore?: number;
-  culturalFitScore?: number;
-  overallRating: string;
-  technicalComments?: string;
-  communicationComments?: string;
-  problemSolvingComments?: string;
-  culturalFitComments?: string;
-  overallComments?: string;
-  evaluatorId?: number;
+  id: string;
+  interviewId: string;
+  evaluatorId: string;
+  evaluatorName?: string | null;
+  overallRating: EvaluationRating;
+  overallComments: string | null;
+  scores: Partial<Record<EvaluationCriterion, { score: number; comment: string | null }>>;
   createdAt: string;
-  updatedAt: string;
-  evaluator?: User;
 }
 
 export interface Offer {
-  id: number;
-  candidateId: number;
+  id: string;
+  candidateId: string;
   offerType: string;
-  compensation: string;
-  startDate?: string;
-  notes?: string;
-  status: string;
-  sentDate?: string;
-  contractUrl?: string;
-  approvedById?: number;
+  status: "draft" | "sent" | "accepted" | "declined" | "expired" | string;
+  compensationAmount: string | null;
+  compensationCurrency: string | null;
+  compensationPeriod: string | null;
+  compensationNotes: string | null;
+  startDate: string | null;
+  notes: string | null;
+  hasContract: boolean;
+  sentAt?: string | null;
+  expiresAt?: string | null;
+  respondedAt?: string | null;
   createdAt: string;
-  updatedAt: string;
-  candidate?: Candidate;
-  approvedBy?: User;
 }
 
 export interface ActivityLog {

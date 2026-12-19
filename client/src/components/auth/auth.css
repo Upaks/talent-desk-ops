@@ -1,0 +1,4 @@
+/* Sign-in screens: one small entrance for the pipeline card. Nothing else moves on its own. */
+@keyframes auth-card-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.auth-card-in { animation: auth-card-in .35s cubic-bezier(.22, 1, .36, 1) both; }
+@media (prefers-reduced-motion: reduce) { .auth-card-in { animation: none; } }

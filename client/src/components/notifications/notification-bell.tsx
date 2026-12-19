@@ -1,217 +1,107 @@
 import { useState } from "react";
-import { useQuery, useMutation } from "@tanstack/react-query";
-import { apiRequest, queryClient } from "@/lib/queryClient";
-import { useAuth } from "@/hooks/use-auth";
-import { Button } from "@/components/ui/button";
-import { Bell } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { formatDistanceToNow } from "date-fns";
+import { Bell, BellOff, CalendarCheck, CheckCheck, FileText, Megaphone, Repeat, RefreshCw, Send, ThumbsDown, ThumbsUp, UserPlus, type LucideIcon } from "lucide-react";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { formatDistanceToNow, isToday } from "date-fns";
 import { useLocation } from "wouter";
-import { useToast } from "@/hooks/use-toast";
-import { Loader2 } from "lucide-react";
+import { useMarkAllRead, useMarkRead, useNotifications, safePath, type AppNotification } from "@/lib/notifications";
 
-interface Notification {
-  id: number;
-  type: string;
-  title: string;
-  message: string;
-  read: boolean;
-  link: string | null;
-  metadata: Record<string, any> | null;
-  createdAt: string;
+const ICON: Record<string, LucideIcon> = {
+  interview_scheduled: CalendarCheck, offer_sent: Send, offer_accepted: ThumbsUp, offer_rejected: ThumbsDown, job_posted: Megaphone,
+  new_application: UserPlus, candidate_status_changed: RefreshCw, interview_evaluated: FileText, interview_reassigned: Repeat,
+};
+
+/** A bad date from the server must not take down the header. */
+const ago = (iso: string) => { const d = new Date(iso); return isNaN(d.getTime()) ? "" : formatDistanceToNow(d, { addSuffix: true }).replace("about ", ""); };
+const dayOf = (iso: string) => { const d = new Date(iso); return !isNaN(d.getTime()) && isToday(d); };
+
+function Item({ n, onOpen }: { n: AppNotification; onOpen: (n: AppNotification) => void }) {
+  const Icon = Object.hasOwn(ICON, n.type) ? ICON[n.type] : Bell;
+  return (
+    <li>
+      <button type="button" onClick={() => onOpen(n)} className="lp-focus group relative grid w-full grid-cols-[2rem_1fr] gap-x-3 px-4 py-3 text-left transition-colors hover:bg-[var(--lp-paper)]">
+        {!n.read && <span aria-hidden className="absolute inset-y-0 left-0 w-[3px] bg-[var(--lp-green)]" />}
+        <span aria-hidden className={`grid h-8 w-8 place-items-center rounded-[4px] border ${n.read ? "border-[var(--lp-line)] text-[var(--lp-muted)]" : "border-[var(--lp-green)] bg-[var(--lp-green-soft)] text-[var(--lp-green)]"}`}><Icon className="h-4 w-4" /></span>
+        <span className="min-w-0">
+          <span className="flex items-start justify-between gap-3">{!n.read && <span className="sr-only">Unread: </span>}
+            <span className={`line-clamp-2 text-[14px] leading-snug ${n.read ? "text-[var(--lp-ink-2)]" : "font-medium text-[var(--lp-ink)]"}`}>{n.title}</span>
+            <span className="mt-0.5 shrink-0 whitespace-nowrap text-[12px] text-[var(--lp-muted)]">{ago(n.createdAt)}</span>
+          </span>
+          {n.message && <span className="mt-0.5 line-clamp-2 block break-words text-[13px] leading-snug text-[var(--lp-muted)]">{n.message}</span>}
+        </span>
+      </button>
+    </li>
+  );
 }
 
 export default function NotificationBell() {
-  const { user } = useAuth();
   const [, setLocation] = useLocation();
-  const { toast } = useToast();
   const [open, setOpen] = useState(false);
+  const { data, isLoading, isError, refetch } = useNotifications(10, true, true); // the same call gives the unread count; it refreshes every 30 seconds
+  const markRead = useMarkRead();
+  const markAll = useMarkAllRead();
+  const unread = data?.unread ?? 0;
 
-  // Fetch unread count
-  const { data: unreadCount = { count: 0 } } = useQuery<{ count: number }>({
-    queryKey: ["/api/notifications/unread-count"],
-    queryFn: async () => {
-      const res = await apiRequest("GET", "/api/notifications/unread-count");
-      return await res.json();
-    },
-    refetchInterval: 30000, // Poll every 30 seconds
-  });
-
-  // Fetch recent notifications
-  const { data: notifications = [], isLoading } = useQuery<Notification[]>({
-    queryKey: ["/api/notifications", { limit: 10 }],
-    queryFn: async () => {
-      const res = await apiRequest("GET", "/api/notifications?limit=10");
-      return await res.json();
-    },
-    enabled: open, // Only fetch when popover is open
-  });
-
-  // Mark as read mutation
-  const markAsReadMutation = useMutation({
-    mutationFn: async (id: number) => {
-      await apiRequest("PATCH", `/api/notifications/${id}/read`);
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/notifications"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/notifications/unread-count"] });
-    },
-  });
-
-  // Mark all as read mutation
-  const markAllAsReadMutation = useMutation({
-    mutationFn: async () => {
-      await apiRequest("PATCH", "/api/notifications/read-all");
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/notifications"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/notifications/unread-count"] });
-      toast({
-        title: "All notifications marked as read",
-      });
-    },
-  });
-
-  const handleNotificationClick = (notification: Notification) => {
-    // Mark as read if unread
-    if (!notification.read) {
-      markAsReadMutation.mutate(notification.id);
-    }
-
-    // Navigate to link if available
-    if (notification.link) {
-      setLocation(notification.link);
-      setOpen(false);
-    }
+  const openItem = (n: AppNotification) => {
+    if (!n.read) markRead.mutate(n.id);
+    const p = safePath(n.link);
+    if (p) { setLocation(p); setOpen(false); }
   };
 
-  const getNotificationIcon = (type: string) => {
-    switch (type) {
-      case "interview_scheduled":
-        return "📅";
-      case "offer_sent":
-        return "📧";
-      case "offer_accepted":
-        return "✅";
-      case "offer_rejected":
-        return "❌";
-      case "job_posted":
-        return "📢";
-      case "new_application":
-        return "👤";
-      case "candidate_status_changed":
-        return "🔄";
-      case "interview_evaluated":
-        return "📝";
-      default:
-        return "🔔";
-    }
-  };
+  const items = data?.items ?? [];
+  const today = items.filter((n) => dayOf(n.createdAt));
+  const earlier = items.filter((n) => !dayOf(n.createdAt));
+  const groups = [{ label: "Today", list: today }, { label: "Earlier", list: earlier }].filter((g) => g.list.length);
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="icon" className="relative">
-          <Bell className="h-5 w-5" />
-          {unreadCount.count > 0 && (
-            <Badge
-              variant="destructive"
-              className="absolute -top-1 -right-1 h-5 w-5 flex items-center justify-center p-0 text-xs"
-            >
-              {unreadCount.count > 9 ? "9+" : unreadCount.count}
-            </Badge>
-          )}
-        </Button>
+        <button type="button" aria-label={unread ? `Notifications, ${unread} unread` : "Notifications"}
+          className="lp-focus relative grid h-10 w-10 place-items-center rounded-[3px] border border-[var(--lp-line-strong)] bg-[var(--lp-card)] text-[var(--lp-ink)] transition-colors hover:border-[var(--lp-ink)]">
+          <Bell aria-hidden className="h-[18px] w-[18px]" />
+          {unread > 0 && <span aria-hidden className="lp-tab absolute -right-1.5 -top-1.5 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-[var(--lp-signal)] px-1 text-[11px] font-semibold leading-none text-white ring-2 ring-[var(--lp-paper)]">{unread > 99 ? "99+" : unread}</span>}
+        </button>
       </PopoverTrigger>
-      <PopoverContent className="w-80 p-0" align="end">
-        <div className="flex items-center justify-between p-4 border-b">
-          <h3 className="font-semibold">Notifications</h3>
-          {notifications.filter((n) => !n.read).length > 0 && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => markAllAsReadMutation.mutate()}
-              disabled={markAllAsReadMutation.isPending}
-            >
-              {markAllAsReadMutation.isPending ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                "Mark all read"
-              )}
-            </Button>
+      <PopoverContent align="end" sideOffset={8} className="lp-root w-[min(400px,calc(100vw-1.5rem))] overflow-hidden rounded-[6px] border border-[var(--lp-line-strong)] bg-[var(--lp-card)] p-0 text-[var(--lp-ink)] shadow-[0_18px_48px_rgba(22,20,15,0.22)]">
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--lp-line)] px-4 py-3">
+          <div className="flex items-baseline gap-2">
+            <h2 className="lp-serif text-[24px] leading-none">Notifications</h2>
+            {unread > 0 && <span className="text-[13px] text-[var(--lp-muted)]">{unread} unread</span>}
+          </div>
+          {unread > 0 && (
+            <button type="button" onClick={() => markAll.mutate()} disabled={markAll.isPending} className="lp-focus inline-flex items-center gap-1.5 rounded-[3px] px-2 py-1 text-[13px] font-medium text-[var(--lp-green)] hover:bg-[var(--lp-green-soft)] disabled:opacity-50">
+              <CheckCheck aria-hidden className="h-4 w-4" />Mark all read
+            </button>
           )}
         </div>
-        <ScrollArea className="h-96">
+
+        <div className="max-h-[min(460px,65vh)] overflow-y-auto overscroll-contain">
           {isLoading ? (
-            <div className="flex items-center justify-center py-8">
-              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+            <div aria-hidden className="space-y-4 px-4 py-4">
+              {[0, 1, 2].map((k) => <div key={k} className="flex gap-3"><span className="h-8 w-8 animate-pulse rounded-[4px] bg-[rgba(22,20,15,0.08)] motion-reduce:animate-none" /><span className="flex-1 space-y-2 pt-1"><span className="block h-3 w-3/4 animate-pulse rounded-[2px] bg-[rgba(22,20,15,0.08)] motion-reduce:animate-none" /><span className="block h-3 w-1/2 animate-pulse rounded-[2px] bg-[rgba(22,20,15,0.06)] motion-reduce:animate-none" /></span></div>)}
             </div>
-          ) : notifications.length === 0 ? (
-            <div className="text-center py-8 text-muted-foreground text-sm">
-              No notifications
+          ) : isError && !data ? (
+            <div role="alert" className="px-4 py-8 text-center text-[14px]">
+              <p className="text-[var(--lp-signal)]">Notifications could not be loaded.</p>
+              <button type="button" onClick={() => void refetch()} className="lp-focus lp-link mt-1 font-medium text-[var(--lp-green)]">Try again</button>
             </div>
-          ) : (
-            <div className="divide-y">
-              {notifications.map((notification) => (
-                <button
-                  key={notification.id}
-                  onClick={() => handleNotificationClick(notification)}
-                  className={`w-full text-left p-4 hover:bg-accent transition-colors ${
-                    !notification.read ? "bg-blue-50/50" : ""
-                  }`}
-                >
-                  <div className="flex items-start space-x-3">
-                    <span className="text-2xl mt-1">
-                      {getNotificationIcon(notification.type)}
-                    </span>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between">
-                        <p
-                          className={`text-sm font-medium ${
-                            !notification.read ? "font-semibold" : ""
-                          }`}
-                        >
-                          {notification.title}
-                        </p>
-                        {!notification.read && (
-                          <div className="h-2 w-2 bg-blue-600 rounded-full ml-2 flex-shrink-0" />
-                        )}
-                      </div>
-                      <p className="text-sm text-muted-foreground mt-1">
-                        {notification.message}
-                      </p>
-                      <p className="text-xs text-muted-foreground mt-1">
-                        {formatDistanceToNow(new Date(notification.createdAt), {
-                          addSuffix: true,
-                        })}
-                      </p>
-                    </div>
-                  </div>
-                </button>
-              ))}
+          ) : items.length === 0 ? (
+            <div className="px-6 py-10 text-center">
+              <BellOff aria-hidden className="mx-auto h-6 w-6 text-[var(--lp-muted)]" />
+              <p className="mt-3 text-[15px] font-medium">You are all caught up</p>
+              <p className="mx-auto mt-1 max-w-[30ch] text-[13px] leading-relaxed text-[var(--lp-muted)]">New applications, interviews and offers will show up here.</p>
             </div>
-          )}
-        </ScrollArea>
-        <div className="p-2 border-t">
-          <Button
-            variant="ghost"
-            className="w-full"
-            onClick={() => {
-              setLocation("/notifications");
-              setOpen(false);
-            }}
-          >
-            View all notifications
-          </Button>
+          ) : groups.map((g) => (
+            <section key={g.label} aria-label={g.label}>
+              <h3 className="sticky top-0 z-[1] border-b border-[var(--lp-line)] bg-[var(--lp-paper)] px-4 py-1.5 text-[12px] font-medium text-[var(--lp-muted)]">{g.label}</h3>
+              <ul className="divide-y divide-[var(--lp-line)]">{g.list.map((n) => <Item key={n.id} n={n} onOpen={openItem} />)}</ul>
+            </section>
+          ))}
+        </div>
+
+        <div className="border-t border-[var(--lp-line)] bg-[var(--lp-paper-2)] px-4 py-2.5 text-center">
+          <button type="button" onClick={() => { setLocation("/notifications"); setOpen(false); }} className="lp-focus lp-link text-[13px] font-medium text-[var(--lp-green)]">See all notifications</button>
         </div>
       </PopoverContent>
     </Popover>
   );
 }
-

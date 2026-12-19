@@ -1,134 +1,93 @@
-import { createContext, ReactNode, useContext } from "react";
-import {
-  useQuery,
-  useMutation,
-  UseMutationResult,
-} from "@tanstack/react-query";
-import { User } from "@shared/schema";
-import { getQueryFn, apiRequest, queryClient } from "../lib/queryClient";
+import { createContext, ReactNode, useContext, useEffect, useState } from "react";
+import { useQuery, useMutation, UseMutationResult } from "@tanstack/react-query";
+import { apiJson, setMfaRequiredHandler, setWorkspace } from "@/lib/api";
+import { queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 
-interface LoginData {
-  username: string;
-  password: string;
-  captchaToken: string;
+export interface Membership { accountId: string; accountName: string; role: string }
+/** The signed-in person, in the shape the screens use. `id` is a UUID string now. */
+export interface AppUser {
+  id: string; email: string; username: string; fullName: string;
+  role: string; accountId: string | null; accountName: string | null;
+  aal: "aal1" | "aal2"; memberships: Membership[];
+  /** Roles at director and above must confirm with an authenticator app before using the app. */
+  needsMfa: boolean;
 }
+const MFA_ROLES = ["admin", "ceo", "coo", "director"];
 
-interface RegisterData {
-  username: string;
-  password: string;
-  fullName: string;
-  email: string;
-  role?: string;
-  captchaToken: string;
-}
+interface LoginData { email: string; password: string; captchaToken: string }
+interface RegisterData { email: string; fullName: string; workspaceName: string; captchaToken: string }
 
 type AuthContextType = {
-  user: User | null;
+  user: AppUser | null;
   isLoading: boolean;
   error: Error | null;
-  loginMutation: UseMutationResult<User, Error, LoginData>;
+  loginMutation: UseMutationResult<unknown, Error, LoginData>;
   logoutMutation: UseMutationResult<void, Error, void>;
-  registerMutation: UseMutationResult<User, Error, RegisterData>;
+  registerMutation: UseMutationResult<unknown, Error, RegisterData>;
+  refreshUser: () => Promise<void>;
 };
 
 export const AuthContext = createContext<AuthContextType | null>(null);
+export const ME_KEY = "/api/auth/me";
+
+function shape(me: any): AppUser | null {
+  if (!me?.user) return null;
+  const role = me.role ?? "";
+  return {
+    id: me.user.id, email: me.user.email, username: me.user.email, fullName: me.user.fullName || me.user.email,
+    role, accountId: me.activeAccountId ?? null, accountName: (me.memberships ?? []).find((m: Membership) => m.accountId === me.activeAccountId)?.accountName ?? null,
+    aal: me.aal, memberships: me.memberships ?? [], needsMfa: MFA_ROLES.includes(role) && me.aal !== "aal2",
+  };
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const { toast } = useToast();
-  const {
-    data: user,
-    error,
-    isLoading,
-  } = useQuery<User | null>({
-    queryKey: ["/api/user"],
-    queryFn: getQueryFn({ on401: "returnNull" }),
+  const [mfaForced, setMfaForced] = useState(false);
+  const { data: user0, error, isLoading, refetch } = useQuery<AppUser | null>({
+    queryKey: [ME_KEY],
+    queryFn: async () => {
+      try { return shape(await apiJson("GET", ME_KEY)); }
+      catch (e: any) { if (e?.status === 401) return null; throw e; }
+    },
   });
+  const user = user0 && mfaForced && user0.aal !== "aal2" ? { ...user0, needsMfa: true } : user0;
+  // a 403 "mfa_required" from any call sends the person to the authenticator step
+  useEffect(() => { setMfaRequiredHandler(() => setMfaForced(true)); return () => setMfaRequiredHandler(null); }, []);
+  useEffect(() => { if (user0?.aal === "aal2") setMfaForced(false); }, [user0?.aal]);
+  // the server decides which workspace a request acts in; keep the header in step with it
+  useEffect(() => { setWorkspace(user?.accountId ?? null); }, [user?.accountId]);
+
+  const fail = (title: string) => (e: Error) => toast({ title, description: e.message, variant: "destructive" });
 
   const loginMutation = useMutation({
-    mutationFn: async (credentials: LoginData) => {
-      const res = await apiRequest("POST", "/api/login", credentials);
-      return await res.json();
+    mutationFn: (c: LoginData) => apiJson("POST", "/api/auth/login", c),
+    onSuccess: async () => {
+      queryClient.clear(); // nothing from an earlier session may be shown
+      await refetch();
     },
-    onSuccess: (user: User) => {
-      // Clear all cached queries from previous user session
-      queryClient.clear();
-      // Set the new user data
-      queryClient.setQueryData(["/api/user"], user);
-      // Queries will be fetched fresh when components mount
-      toast({
-        title: "Login successful",
-        description: `Welcome, ${user.fullName}!`,
-      });
-    },
-    onError: (error: Error) => {
-      toast({
-        title: "Login failed",
-        description: error.message,
-        variant: "destructive",
-      });
-    },
+    onError: fail("Login failed"),
   });
 
   const registerMutation = useMutation({
-    mutationFn: async (userData: RegisterData) => {
-      const res = await apiRequest("POST", "/api/register", userData);
-      return await res.json();
-    },
-    onSuccess: (user: User) => {
-      // Clear all cached queries from any previous session
-      queryClient.clear();
-      // Set the new user data
-      queryClient.setQueryData(["/api/user"], user);
-      // Queries will be fetched fresh when components mount
-      toast({
-        title: "Registration successful",
-        description: `Welcome to HireOS, ${user.fullName}!`,
-      });
-    },
-    onError: (error: Error) => {
-      toast({
-        title: "Registration failed",
-        description: error.message,
-        variant: "destructive",
-      });
-    },
+    mutationFn: (d: RegisterData) => apiJson("POST", "/api/auth/register", d),
+    onSuccess: () => toast({ title: "Check your email", description: "If this address can be registered, we sent a link to confirm it and choose your password." }),
+    onError: fail("Registration failed"),
   });
 
   const logoutMutation = useMutation({
-    mutationFn: async () => {
-      await apiRequest("POST", "/api/logout");
-    },
-    onSuccess: () => {
-      // Clear ALL cached queries to prevent data leakage between users
+    mutationFn: async () => { await apiJson("POST", "/api/auth/logout"); },
+    // always clear what is on screen, even if the network call failed (the cookies expire on their own)
+    onSettled: () => {
+      setWorkspace(null); setMfaForced(false);
       queryClient.clear();
-      // Explicitly set user to null
-      queryClient.setQueryData(["/api/user"], null);
-      toast({
-        title: "Logged out",
-        description: "You have been successfully logged out.",
-      });
-    },
-    onError: (error: Error) => {
-      toast({
-        title: "Logout failed",
-        description: error.message,
-        variant: "destructive",
-      });
+      queryClient.setQueryData([ME_KEY], null);
+      toast({ title: "Logged out", description: "You have been signed out." });
     },
   });
 
   return (
-    <AuthContext.Provider
-      value={{
-        user: user ?? null,
-        isLoading,
-        error,
-        loginMutation,
-        logoutMutation,
-        registerMutation,
-      }}
-    >
+    <AuthContext.Provider value={{ user: user ?? null, isLoading, error: error as Error | null, loginMutation, logoutMutation, registerMutation, refreshUser: async () => { await refetch(); } }}>
       {children}
     </AuthContext.Provider>
   );
@@ -136,8 +95,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
 export function useAuth() {
   const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error("useAuth must be used within an AuthProvider");
-  }
+  if (!context) throw new Error("useAuth must be used within an AuthProvider");
   return context;
 }

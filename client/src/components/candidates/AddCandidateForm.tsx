@@ -1,550 +1,249 @@
-import { useState } from "react";
-import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
-import { format } from "date-fns";
-// Removed uploadResume - using backend endpoint instead
-import { queryClient } from "@/lib/queryClient";
+import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useToast } from "@/hooks/use-toast";
-import { Job } from "@/types";
-
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
-import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-} from "@/components/ui/form";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Loader2, Plus, Upload, X } from "lucide-react";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Calendar } from "@/components/ui/calendar";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Loader2, CalendarIcon, Plus } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import { queryClient, apiJson, apiRequest } from "@/lib/queryClient";
+import { useAuth } from "@/hooks/use-auth";
+import { useToast } from "@/hooks/use-toast";
+import { canDecideCandidates } from "@/lib/candidate-status";
+import type { Job } from "@/types";
+import { btnOutline, btnPrimary, btnQuiet, dialogCls, dialogDescCls, dialogHeaderCls, dialogTitleCls, field, footerCls, hintCls, labelCls, statusLabel } from "@/components/jobs/jobs-ui";
+import "./candidate-ui";
 
-// Define form schema with validations
-const candidateFormSchema = z.object({
-  jobId: z.string().min(1, { message: "Job role is required" }),
-  name: z.string().min(2, { message: "Full name is required" }),
-  email: z.string().email({ message: "Valid email is required" }),
-  phone: z.string().optional(),
-  location: z.string().optional(),
-  source: z.string().optional(),
-  hiPeopleScore: z.number().int().min(0).max(100).optional(),
-  hiPeoplePercentile: z.number().int().min(0).max(100).optional(),
-  experienceYears: z.number().int().min(0).optional(),
-  expectedSalary: z.string().optional(),
-  skills: z.array(z.string()).max(3, { message: "Maximum 3 skills allowed" }).optional(),
-  resumeFile: z.instanceof(File).optional(),
-});
+const MAX_SKILLS = 3;
+const MAX_RESUME = 5 * 1024 * 1024;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const errCls = "mt-1.5 text-[13px] text-[var(--lp-signal)]";
 
-type CandidateFormValues = z.infer<typeof candidateFormSchema>;
+type Form = { jobId: string; name: string; email: string; phone: string; location: string; source: string; experience: string; salary: string; score: string; percentile: string };
+const EMPTY: Form = { jobId: "", name: "", email: "", phone: "", location: "", source: "", experience: "", salary: "", score: "", percentile: "" };
 
-interface AddCandidateFormProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+/** A PDF starts with "%PDF-". The server checks again; this just saves a round trip for the obvious mistakes. */
+async function resumeProblem(file: File): Promise<string | null> {
+  if (!/\.pdf$/i.test(file.name) && file.type !== "application/pdf") return "Only PDF files are allowed.";
+  if (file.size > MAX_RESUME) return "The résumé must be smaller than 5 MB.";
+  const head = new TextDecoder().decode(await file.slice(0, 5).arrayBuffer());
+  return head === "%PDF-" ? null : "This file does not look like a PDF.";
 }
+
+const whole = (s: string, min: number, max: number) => { const t = s.trim(); if (!t) return null; const n = Number(t); return Number.isInteger(n) && n >= min && n <= max ? n : NaN; };
+
+interface AddCandidateFormProps { open: boolean; onOpenChange: (open: boolean) => void }
 
 export default function AddCandidateForm({ open, onOpenChange }: AddCandidateFormProps) {
   const { toast } = useToast();
-  const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
+  const { user } = useAuth();
+  const canDecide = canDecideCandidates(user?.role);
+  const [f, setF] = useState<Form>(EMPTY);
+  const [skills, setSkills] = useState<string[]>([]);
   const [skillInput, setSkillInput] = useState("");
-  const [isUploading, setIsUploading] = useState(false);
+  const [file, setFile] = useState<File | null>(null);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const fileRef = useRef<HTMLInputElement>(null);
+  const set = (k: keyof Form) => (e: { target: { value: string } }) => { setF((p) => ({ ...p, [k]: e.target.value })); if (errors[k]) setErrors((p) => ({ ...p, [k]: "" })); };
 
-  // Fetch jobs for the dropdown
-  const { data: jobs, isLoading: isLoadingJobs } = useQuery<Job[]>({
-    queryKey: ['/api/jobs'],
-  });
+  const { data: jobs, isLoading: loadingJobs } = useQuery<Job[]>({ queryKey: ["/api/jobs"], enabled: open });
+  const jobList = Array.isArray(jobs) ? jobs : [];
 
-  // Form setup
-  const form = useForm<CandidateFormValues>({
-    resolver: zodResolver(candidateFormSchema),
-    defaultValues: {
-      jobId: "",
-      name: "",
-      email: "",
-      phone: "",
-      location: "",
-      source: "",
-      experienceYears: 0,
-      expectedSalary: "",
-      skills: [],
-      hiPeopleScore: undefined,
-      hiPeoplePercentile: undefined,
-    },
-  });
+  const reset = () => { setF(EMPTY); setSkills([]); setSkillInput(""); setFile(null); setErrors({}); if (fileRef.current) fileRef.current.value = ""; };
 
-  // Handle form submission
-  const addCandidateMutation = useMutation({
-    mutationFn: async (data: CandidateFormValues) => {
-      // Prepare payload for API with all required fields
+  const add = useMutation({
+    mutationFn: async () => {
+      const exp = whole(f.experience, 0, 80);
       const payload = {
-        jobId: parseInt(data.jobId),
-        name: data.name,
-        email: data.email,
-        phone: data.phone || "",
-        location: data.location || "",
-        source: data.source || "",
-        hiPeopleScore: data.hiPeopleScore !== undefined ? data.hiPeopleScore : 0,
-        hiPeoplePercentile: data.hiPeoplePercentile !== undefined ? data.hiPeoplePercentile : 0,
-        experienceYears: data.experienceYears !== undefined ? data.experienceYears : 0,
-        expectedSalary: data.expectedSalary || "",
-        skills: selectedSkills || [],
-        status: "new", // Default status for new candidates
-        technicalProficiency: 0, // Default score
-        leadershipInitiative: 0, // Default score
-        problemSolving: 0, // Default score
-        communicationSkills: 0, // Default score
-        culturalFit: 0, // Default score
-        notes: "", // Empty notes to start
-        resumeUrl: null, // We'll update this after file upload
+        jobId: f.jobId, name: f.name.trim(), email: f.email.trim(),
+        phone: f.phone.trim() || null, location: f.location.trim() || null, source: f.source.trim() || "manual",
+        experienceYears: exp === null ? null : exp,
+        ...(canDecide ? { expectedSalary: f.salary.trim() || null } : {}),
+        skills,
       };
-
-      
-      // Send data to API
-      const response = await fetch("/api/candidates", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-        credentials: "include"
-      });
-      
-      if (!response.ok) {
-        try {
-          const errorData = await response.json();
-          throw new Error(errorData.message || `Failed to add candidate: ${response.status} ${response.statusText}`);
-        } catch (parseError) {
-          throw new Error(`Failed to add candidate: ${response.status} ${response.statusText}`);
-        }
+      const created = await apiJson<{ id: string }>("POST", "/api/candidates", payload);
+      // the candidate exists now; the extras below can fail without losing it
+      const problems: string[] = [];
+      const score = whole(f.score, 0, 100), pct = whole(f.percentile, 0, 100);
+      if (canDecide && (score !== null || pct !== null)) {
+        try { await apiJson("PUT", `/api/candidates/${created.id}/assessment`, { score, percentile: pct }); }
+        catch (e) { problems.push(`assessment: ${e instanceof Error ? e.message : "not saved"}`); }
       }
-      
-      const newCandidate = await response.json();
-      
-      // Handle file upload if provided - USING BACKEND ENDPOINT
-      if (data.resumeFile && newCandidate.id) {
-        try {
-          setIsUploading(true);
-          
-          // Upload via backend endpoint to avoid JWT/authentication issues
-          const formData = new FormData();
-          formData.append('resume', data.resumeFile);
-          formData.append('candidateId', newCandidate.id.toString());
-          
-          const uploadResponse = await fetch('/api/upload/resume', {
-            method: 'POST',
-            body: formData,
-            credentials: 'include',
-          });
-
-          if (!uploadResponse.ok) {
-            const errorData = await uploadResponse.json().catch(() => ({ message: 'Upload failed' }));
-            throw new Error(errorData.message || `Upload failed: ${uploadResponse.statusText}`);
-          }
-
-          const uploadResult = await uploadResponse.json();
-          const resumeUrl = uploadResult.url;
-          
-          // Update the candidate with the resume URL
-          const updateResponse = await fetch(`/api/candidates/${newCandidate.id}`, {
-            method: "PATCH",
-            headers: {
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({ resumeUrl }),
-            credentials: "include"
-          });
-          
-          if (!updateResponse.ok) {
-            throw new Error("Failed to save resume URL to candidate");
-          }
-          
-          toast({
-            title: "Resume uploaded",
-            description: "The resume has been attached. AI is parsing the resume and calculating match score...",
-          });
-          
-          // Refresh after a delay to show parsed data
-          setTimeout(() => {
-            queryClient.invalidateQueries({ queryKey: ['/api/candidates'] });
-          }, 5000);
-        } catch (err: any) {
-          toast({
-            title: "Resume upload failed",
-            description: err?.message || "The candidate was added but we couldn't upload the resume.",
-            variant: "destructive",
-          });
-        } finally {
-          setIsUploading(false);
-        }
+      if (file) {
+        try { const body = new FormData(); body.append("resume", file); await apiRequest("POST", `/api/candidates/${created.id}/resume`, body); }
+        catch (e) { problems.push(`résumé: ${e instanceof Error ? e.message : "not uploaded"}`); }
       }
-      
-      return newCandidate;
+      return { created, problems };
     },
-    onSuccess: () => {
-      toast({
-        title: "Candidate Added",
-        description: "The candidate has been successfully added to the system.",
-      });
-      
-      // Close the form and reset it
-      onOpenChange(false);
-      form.reset();
-      setSelectedSkills([]);
-      
-      // Invalidate the candidates query to refresh the list
-      queryClient.invalidateQueries({ queryKey: ['/api/candidates'] });
+    onSuccess: ({ problems }) => {
+      queryClient.invalidateQueries({ predicate: (q) => typeof q.queryKey[0] === "string" && (q.queryKey[0] as string).startsWith("/api/candidates") });
+      if (problems.length) toast({ title: "Candidate added, but not everything was saved", description: problems.join("; "), variant: "destructive" });
+      else toast({ title: "Candidate added", description: `${f.name.trim()} is now in the list.` });
+      reset(); onOpenChange(false);
     },
-    onError: (error: Error) => {
-      toast({
-        title: "Error Adding Candidate",
-        description: error.message || "There was a problem adding the candidate. Please try again.",
-        variant: "destructive",
-      });
-    },
+    onError: (e: Error) => toast({ title: "The candidate was not added", description: e.message || "Please try again.", variant: "destructive" }),
   });
 
-  // Handle form submission
-  const onSubmit = (data: CandidateFormValues) => {
-    // Add the skills to the form data
-    data.skills = selectedSkills;
-    addCandidateMutation.mutate(data);
+  const submit = (ev: React.FormEvent) => {
+    ev.preventDefault();
+    if (add.isPending) return;
+    const next: Record<string, string> = {};
+    if (!f.jobId) next.jobId = "Choose the role they applied for.";
+    if (f.name.trim().length < 2) next.name = "Enter their full name.";
+    if (!EMAIL.test(f.email.trim())) next.email = "Enter a valid email address.";
+    if (Number.isNaN(whole(f.experience, 0, 80))) next.experience = "Use a whole number of years, 0 to 80.";
+    if (canDecide) {
+      if (Number.isNaN(whole(f.score, 0, 100))) next.score = "Use a whole number from 0 to 100.";
+      if (Number.isNaN(whole(f.percentile, 0, 100))) next.percentile = "Use a whole number from 0 to 100.";
+    }
+    setErrors(next);
+    if (Object.values(next).some(Boolean)) {
+      const first = ["jobId", "name", "email", "experience", "score", "percentile"].find((k) => next[k]);
+      if (first) document.getElementById(`ac-${first}`)?.focus();
+      return;
+    }
+    add.mutate();
   };
 
-  // Handle adding a skill
   const addSkill = () => {
-    if (skillInput.trim() && selectedSkills.length < 3 && !selectedSkills.includes(skillInput.trim())) {
-      setSelectedSkills([...selectedSkills, skillInput.trim()]);
-      setSkillInput("");
-    }
+    const s = skillInput.trim().slice(0, 100);
+    if (s && skills.length < MAX_SKILLS && !skills.some((x) => x.toLowerCase() === s.toLowerCase())) setSkills([...skills, s]);
+    setSkillInput("");
   };
 
-  // Handle removing a skill
-  const removeSkill = (skill: string) => {
-    setSelectedSkills(selectedSkills.filter(s => s !== skill));
+  const pickFile = async (picked: File | undefined) => {
+    if (!picked) return; // the picker was cancelled: keep what was chosen before
+    const problem = await resumeProblem(picked);
+    if (problem) { setErrors((p) => ({ ...p, resume: problem })); setFile(null); if (fileRef.current) fileRef.current.value = ""; return; }
+    setErrors((p) => ({ ...p, resume: "" })); setFile(picked);
   };
 
-  // Handle skill input keydown events
-  const handleSkillKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      addSkill();
-    }
-  };
+  const busy = add.isPending;
+  const close = (o: boolean) => { if (busy) return; if (!o) reset(); onOpenChange(o); };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle className="text-xl font-semibold">Add New Candidate</DialogTitle>
+    <Dialog open={open} onOpenChange={close}>
+      <DialogContent className={`${dialogCls} sm:max-w-[680px]`}>
+        <DialogHeader className={dialogHeaderCls}>
+          <DialogTitle className={dialogTitleCls}>Add a candidate</DialogTitle>
+          <DialogDescription className={dialogDescCls}>For someone who did not apply through the form: a referral, a sourced profile, or a walk-in.</DialogDescription>
         </DialogHeader>
 
-        <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
-            {/* Job Role */}
-            <FormField
-              control={form.control}
-              name="jobId"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel className="flex items-center">
-                    Job Role <span className="text-red-500 ml-1">*</span>
-                  </FormLabel>
-                  <Select 
-                    onValueChange={field.onChange} 
-                    value={field.value}
-                    disabled={isLoadingJobs}
-                  >
-                    <FormControl>
-                      <SelectTrigger>
-                        <SelectValue placeholder="Select a job position" />
-                      </SelectTrigger>
-                    </FormControl>
-                    <SelectContent>
-                      {jobs?.map(job => (
-                        <SelectItem key={job.id} value={job.id.toString()}>
-                          {job.title}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {/* Full Name */}
-              <FormField
-                control={form.control}
-                name="name"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel className="flex items-center">
-                      Full Name <span className="text-red-500 ml-1">*</span>
-                    </FormLabel>
-                    <FormControl>
-                      <Input {...field} placeholder="John Doe" />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              {/* Email */}
-              <FormField
-                control={form.control}
-                name="email"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel className="flex items-center">
-                      Email <span className="text-red-500 ml-1">*</span>
-                    </FormLabel>
-                    <FormControl>
-                      <Input {...field} placeholder="johndoe@example.com" type="email" />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              {/* Phone */}
-              <FormField
-                control={form.control}
-                name="phone"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Phone</FormLabel>
-                    <FormControl>
-                      <Input {...field} placeholder="+1 (555) 123-4567" />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              {/* Location */}
-              <FormField
-                control={form.control}
-                name="location"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Location</FormLabel>
-                    <FormControl>
-                      <Input {...field} placeholder="New York, NY" />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              {/* Source */}
-              <FormField
-                control={form.control}
-                name="source"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Source</FormLabel>
-                    <FormControl>
-                      <Input {...field} placeholder="LinkedIn, Indeed, etc." />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              {/* Experience Years */}
-              <FormField
-                control={form.control}
-                name="experienceYears"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Experience (Years)</FormLabel>
-                    <FormControl>
-                      <Input 
-                        type="number" 
-                        {...field} 
-                        onChange={e => field.onChange(e.target.value ? parseInt(e.target.value) : '')}
-                        min="0"
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              {/* Expected Salary */}
-              <FormField
-                control={form.control}
-                name="expectedSalary"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Expected Salary</FormLabel>
-                    <FormControl>
-                      <Input {...field} placeholder="$75,000" />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              {/* HiPeople Score */}
-              <FormField
-                control={form.control}
-                name="hiPeopleScore"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>HiPeople Score</FormLabel>
-                    <FormControl>
-                      <Input 
-                        type="number" 
-                        {...field} 
-                        onChange={e => field.onChange(e.target.value ? parseInt(e.target.value) : '')}
-                        min="0"
-                        max="100"
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              {/* HiPeople Percentile */}
-              <FormField
-                control={form.control}
-                name="hiPeoplePercentile"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>HiPeople Percentile</FormLabel>
-                    <FormControl>
-                      <Input 
-                        type="number" 
-                        {...field} 
-                        onChange={e => field.onChange(e.target.value ? parseInt(e.target.value) : '')}
-                        min="0"
-                        max="100"
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            </div>
-
-            {/* Skills - Multi-select with max 3 */}
-            <FormItem>
-              <FormLabel>Skills (Max 3)</FormLabel>
-              <div className="flex flex-wrap gap-2 mb-2">
-                {selectedSkills.map(skill => (
-                  <Badge 
-                    key={skill} 
-                    variant="secondary"
-                    className="flex items-center gap-1 py-1"
-                  >
-                    {skill}
-                    <button 
-                      type="button"
-                      onClick={() => removeSkill(skill)}
-                      className="text-xs ml-1 hover:text-destructive rounded-full"
-                    >
-                      ×
-                    </button>
-                  </Badge>
-                ))}
+        <form onSubmit={submit} noValidate className="flex min-h-0 flex-1 flex-col">
+          <div className="min-h-0 flex-1 space-y-7 overflow-y-auto px-6 py-6">
+            <section aria-labelledby="ac-h-role" className="space-y-4">
+              <h3 id="ac-h-role" className="text-[13px] font-medium text-[var(--lp-muted)]">Role</h3>
+              <div>
+                <label htmlFor="ac-jobId" className={labelCls}>Applying for <span aria-hidden className="text-[var(--lp-signal)]">*</span></label>
+                <select id="ac-jobId" aria-required="true" value={f.jobId} onChange={set("jobId")} disabled={loadingJobs} aria-invalid={!!errors.jobId} aria-describedby={errors.jobId ? "ac-jobId-e" : undefined} className={`${field} lp-focus`}>
+                  <option value="">{loadingJobs ? "Loading roles…" : jobList.length ? "Choose a role" : "No roles yet"}</option>
+                  {jobList.map((j) => <option key={j.id} value={j.id}>{j.title}{j.status !== "active" ? ` (${statusLabel(j.status)})` : ""}</option>)}
+                </select>
+                {errors.jobId && <p id="ac-jobId-e" role="alert" className={errCls}>{errors.jobId}</p>}
               </div>
-              <div className="flex">
-                <Input
-                  value={skillInput}
-                  onChange={(e) => setSkillInput(e.target.value)}
-                  onKeyDown={handleSkillKeyDown}
-                  placeholder="Add a skill and press Enter"
-                  disabled={selectedSkills.length >= 3}
-                  className="flex-1"
-                />
-                <Button 
-                  type="button" 
-                  variant="secondary" 
-                  onClick={addSkill}
-                  disabled={selectedSkills.length >= 3 || !skillInput.trim()}
-                  className="ml-2"
-                >
-                  <Plus className="h-4 w-4 mr-1" />
-                  Add
-                </Button>
+            </section>
+
+            <section aria-labelledby="ac-h-who" className="space-y-4">
+              <h3 id="ac-h-who" className="text-[13px] font-medium text-[var(--lp-muted)]">Who they are</h3>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="ac-name" className={labelCls}>Full name <span aria-hidden className="text-[var(--lp-signal)]">*</span></label>
+                  <Input id="ac-name" aria-required="true" className={field} value={f.name} onChange={set("name")} maxLength={300} autoComplete="off" aria-invalid={!!errors.name} aria-describedby={errors.name ? "ac-name-e" : undefined} />
+                  {errors.name && <p id="ac-name-e" role="alert" className={errCls}>{errors.name}</p>}
+                </div>
+                <div>
+                  <label htmlFor="ac-email" className={labelCls}>Email <span aria-hidden className="text-[var(--lp-signal)]">*</span></label>
+                  <Input id="ac-email" aria-required="true" type="email" className={field} value={f.email} onChange={set("email")} maxLength={320} autoComplete="off" aria-invalid={!!errors.email} aria-describedby={errors.email ? "ac-email-e" : undefined} />
+                  {errors.email && <p id="ac-email-e" role="alert" className={errCls}>{errors.email}</p>}
+                </div>
+                <div>
+                  <label htmlFor="ac-phone" className={labelCls}>Phone</label>
+                  <Input id="ac-phone" type="tel" className={field} value={f.phone} onChange={set("phone")} maxLength={50} autoComplete="off" />
+                </div>
+                <div>
+                  <label htmlFor="ac-location" className={labelCls}>Location</label>
+                  <Input id="ac-location" className={field} value={f.location} onChange={set("location")} maxLength={300} autoComplete="off" />
+                </div>
               </div>
-              {selectedSkills.length >= 3 && (
-                <p className="text-amber-600 text-sm mt-1">Maximum 3 skills reached</p>
-              )}
-            </FormItem>
+            </section>
 
-            {/* Resume Upload */}
-            <FormField
-              control={form.control}
-              name="resumeFile"
-              render={({ field: { value, onChange, ...field } }) => (
-                <FormItem>
-                  <FormLabel>Resume (PDF only)</FormLabel>
-                  <FormControl>
-                    <Input 
-                      type="file" 
-                      accept="application/pdf" 
-                      className="py-1.5"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file && (file.type === 'application/pdf' || file.name.endsWith('.pdf'))) {
-                          onChange(file);
-                        } else if (file) {
-                          form.setError('resumeFile', { 
-                            message: 'Only PDF files are allowed'
-                          });
-                          e.target.value = '';
-                        }
-                      }}
-                      {...field}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            <DialogFooter>
-              <Button 
-                type="button" 
-                variant="outline" 
-                onClick={() => onOpenChange(false)}
-                disabled={addCandidateMutation.isPending || isUploading}
-              >
-                Cancel
-              </Button>
-              <Button 
-                type="submit"
-                disabled={addCandidateMutation.isPending || isUploading}
-              >
-                {(addCandidateMutation.isPending || isUploading) && (
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            <section aria-labelledby="ac-h-bg" className="space-y-4">
+              <h3 id="ac-h-bg" className="text-[13px] font-medium text-[var(--lp-muted)]">Background</h3>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="ac-source" className={labelCls}>Where did you find them?</label>
+                  <Input id="ac-source" className={field} value={f.source} onChange={set("source")} maxLength={100} placeholder="Referral, LinkedIn, Indeed…" autoComplete="off" />
+                  <p className={hintCls}>Leave empty to record “manual”.</p>
+                </div>
+                <div>
+                  <label htmlFor="ac-experience" className={labelCls}>Years of experience</label>
+                  <Input id="ac-experience" inputMode="numeric" className={field} value={f.experience} onChange={set("experience")} aria-invalid={!!errors.experience} aria-describedby={errors.experience ? "ac-experience-e" : undefined} />
+                  {errors.experience && <p id="ac-experience-e" role="alert" className={errCls}>{errors.experience}</p>}
+                </div>
+              </div>
+              <div>
+                <span id="ac-skills-l" className={labelCls}>Top skills <span className="font-normal text-[var(--lp-muted)]">(up to {MAX_SKILLS})</span></span>
+                {skills.length > 0 && (
+                  <ul aria-labelledby="ac-skills-l" className="mb-2 flex flex-wrap gap-1.5">
+                    {skills.map((s) => (
+                      <li key={s} className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--lp-line-strong)] bg-[var(--lp-card)] py-1 pl-2 pr-1 text-[13px] text-[var(--lp-ink-2)]">
+                        {s}<button type="button" aria-label={`Remove ${s}`} onClick={() => { setSkills(skills.filter((x) => x !== s)); document.getElementById("ac-skill-input")?.focus(); }} className="lp-focus rounded-[2px] p-0.5 text-[var(--lp-muted)] hover:text-[var(--lp-ink)]"><X aria-hidden className="h-3.5 w-3.5" /></button>
+                      </li>
+                    ))}
+                  </ul>
                 )}
-                Add Candidate
-              </Button>
-            </DialogFooter>
-          </form>
-        </Form>
+                <div className="flex gap-2">
+                  <Input id="ac-skill-input" aria-labelledby="ac-skills-l" className={field} value={skillInput} disabled={skills.length >= MAX_SKILLS} placeholder={skills.length >= MAX_SKILLS ? "Maximum reached" : "Type a skill and press Enter"}
+                    onChange={(e) => setSkillInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addSkill(); } }} />
+                  <button type="button" className={btnOutline + " !h-11 shrink-0"} onClick={addSkill} disabled={skills.length >= MAX_SKILLS || !skillInput.trim()}><Plus aria-hidden className="h-4 w-4" />Add</button>
+                </div>
+              </div>
+            </section>
+
+            {canDecide && (
+              <section aria-labelledby="ac-h-as" className="space-y-4">
+                <h3 id="ac-h-as" className="text-[13px] font-medium text-[var(--lp-muted)]">Pay and assessment</h3>
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <div>
+                    <label htmlFor="ac-salary" className={labelCls}>Expected salary</label>
+                    <Input id="ac-salary" className={field} value={f.salary} onChange={set("salary")} maxLength={100} autoComplete="off" />
+                  </div>
+                  <div>
+                    <label htmlFor="ac-score" className={labelCls}>HiPeople score</label>
+                    <Input id="ac-score" inputMode="numeric" className={field} value={f.score} onChange={set("score")} aria-invalid={!!errors.score} aria-describedby={errors.score ? "ac-score-e" : undefined} />
+                    {errors.score && <p id="ac-score-e" role="alert" className={errCls}>{errors.score}</p>}
+                  </div>
+                  <div>
+                    <label htmlFor="ac-percentile" className={labelCls}>Percentile</label>
+                    <Input id="ac-percentile" inputMode="numeric" className={field} value={f.percentile} onChange={set("percentile")} aria-invalid={!!errors.percentile} aria-describedby={errors.percentile ? "ac-percentile-e" : undefined} />
+                    {errors.percentile && <p id="ac-percentile-e" role="alert" className={errCls}>{errors.percentile}</p>}
+                  </div>
+                </div>
+                <p className={hintCls}>Only directors and above can see or enter these.</p>
+              </section>
+            )}
+
+            <section aria-labelledby="ac-h-cv" className="space-y-3">
+              <h3 id="ac-h-cv" className="text-[13px] font-medium text-[var(--lp-muted)]">Résumé</h3>
+              <div className="flex flex-wrap items-center gap-3">
+                <input ref={fileRef} id="ac-resume" type="file" accept="application/pdf,.pdf" className="peer sr-only" onChange={(e) => void pickFile(e.target.files?.[0])} aria-describedby="ac-resume-h" />
+                <label htmlFor="ac-resume" className={`${btnOutline} cursor-pointer peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--lp-green)]`}><Upload aria-hidden className="h-4 w-4" />{file ? "Choose a different PDF" : "Choose a PDF"}</label>
+                {file && (
+                  <span className="inline-flex items-center gap-1.5 text-[14px] text-[var(--lp-ink-2)]">
+                    {file.name}
+                    <button type="button" aria-label="Remove the résumé" onClick={() => { setFile(null); setErrors((p) => ({ ...p, resume: "" })); if (fileRef.current) fileRef.current.value = ""; }} className="lp-focus rounded-[2px] p-0.5 text-[var(--lp-muted)] hover:text-[var(--lp-ink)]"><X aria-hidden className="h-4 w-4" /></button>
+                  </span>
+                )}
+              </div>
+              <p id="ac-resume-h" className={hintCls}>PDF only, up to 5 MB. It is uploaded after the candidate is saved.</p>
+              {errors.resume && <p role="alert" className={errCls}>{errors.resume}</p>}
+            </section>
+          </div>
+
+          <div className={footerCls}>
+            <button type="button" className={btnQuiet} onClick={() => close(false)} disabled={busy}>Cancel</button>
+            <button type="submit" className={btnPrimary} disabled={busy}>
+              {busy ? (<><Loader2 aria-hidden className="h-4 w-4 animate-spin" />Adding…</>) : "Add candidate"}
+            </button>
+          </div>
+        </form>
       </DialogContent>
     </Dialog>
   );

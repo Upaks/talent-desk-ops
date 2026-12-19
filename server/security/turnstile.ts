@@ -28,6 +28,12 @@ export interface TurnstileVerifyResponse {
  * @returns Promise<boolean> - true if verification passed
  */
 export async function verifyTurnstileToken(token: string, remoteip?: string): Promise<boolean> {
+  // SECURITY: the test secret always passes. Never accept it in production.
+  if (process.env.NODE_ENV === "production" && TURNSTILE_SECRET_KEY === "1x0000000000000000000000000000000AA") {
+    SecureLogger.error("Turnstile: refusing to verify with the test secret in production");
+    return false;
+  }
+
   // In development with test key, skip network call if token looks like test token
   if (TURNSTILE_SECRET_KEY === "1x0000000000000000000000000000000AA") {
     SecureLogger.info("Turnstile: Using test mode (development)");
@@ -44,6 +50,7 @@ export async function verifyTurnstileToken(token: string, remoteip?: string): Pr
 
     const response = await fetch(TURNSTILE_VERIFY_URL, {
       method: "POST",
+      signal: AbortSignal.timeout(5000),
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",
       },

@@ -5,7 +5,7 @@
  * The widget is invisible by default and automatically validates users.
  */
 
-import { useEffect, useRef, useCallback } from "react";
+import { useEffect, useRef, useCallback, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 // Declare the turnstile global
@@ -52,6 +52,13 @@ export function Turnstile({
 }: TurnstileProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const widgetIdRef = useRef<string | null>(null);
+  // keep the latest callbacks without rebuilding the widget when a page passes a new function on every render
+  const cb = useRef({ onVerify, onError, onExpire });
+  cb.current = { onVerify, onError, onExpire };
+  // if the check never produces an answer (blocked network, ad blocker, a site key that does not allow this address) say so
+  const [stalled, setStalled] = useState(false);
+  const stallTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearStall = () => { if (stallTimer.current) { clearTimeout(stallTimer.current); stallTimer.current = null; } };
 
   // Fetch the site key from the server
   const { data: config } = useQuery<CaptchaConfig>({
@@ -77,16 +84,19 @@ export function Turnstile({
     containerRef.current.innerHTML = "";
 
     // Render new widget
+    clearStall();
+    setStalled(false);
+    stallTimer.current = setTimeout(() => setStalled(true), 12_000);
     widgetIdRef.current = window.turnstile.render(containerRef.current, {
       sitekey: config.siteKey,
-      callback: onVerify,
-      "error-callback": onError,
-      "expired-callback": onExpire,
+      callback: (t: string) => { clearStall(); setStalled(false); cb.current.onVerify(t); },
+      "error-callback": () => { clearStall(); setStalled(true); cb.current.onError?.(); },
+      "expired-callback": () => cb.current.onExpire?.(),
       theme,
       size: "normal",
       appearance: "always",
     });
-  }, [config?.siteKey, onVerify, onError, onExpire, theme]);
+  }, [config?.siteKey, theme]);
 
   useEffect(() => {
     // Wait for turnstile script to load
@@ -103,6 +113,7 @@ export function Turnstile({
 
     // Cleanup on unmount
     return () => {
+      clearStall();
       if (widgetIdRef.current && window.turnstile) {
         try {
           window.turnstile.remove(widgetIdRef.current);
@@ -118,11 +129,19 @@ export function Turnstile({
   }
 
   return (
-    <div 
-      ref={containerRef} 
-      className={`cf-turnstile ${className}`}
-      data-theme={theme}
-    />
+    <>
+      <div
+        ref={containerRef}
+        className={`cf-turnstile ${className}`}
+        data-theme={theme}
+      />
+      {stalled && (
+        <p role="alert" className="mt-2 text-[13px] leading-relaxed text-[#c8442b]">
+          The security check did not load, so you cannot continue yet. Check your connection and turn off any ad blocker for this site.{" "}
+          <button type="button" onClick={renderWidget} className="font-medium underline underline-offset-2">Try again</button>
+        </p>
+      )}
+    </>
   );
 }
 

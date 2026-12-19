@@ -1,376 +1,135 @@
-import { useState, useEffect } from "react";
-import { useParams, useLocation } from "wouter";
+import { useState, useEffect, useRef, useCallback } from "react";
+import { usePageScroll } from "@/hooks/use-page-scroll";
+import { useParams } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { apiRequest } from "@/lib/queryClient";
+import { apiJson, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Turnstile } from "@/components/ui/turnstile";
 import { Loader2, Calendar, CheckCircle } from "lucide-react";
-import { format, parseISO, addDays, startOfDay } from "date-fns";
+import { format, parseISO } from "date-fns";
+import { useNoReferrer } from "@/lib/use-no-referrer";
 
-interface AvailableSlot {
-  start: string;
-  end: string;
-}
+interface Slot { start: string; end: string }
+interface BookingInfo { interviewerName: string; company: string; timeZone: string; slotMinutes: number }
 
-interface UserInfo {
-  id: number;
-  fullName: string;
-  email: string;
-}
+const SLUG_RE = /^[A-Za-z0-9_-]{22,128}$/;
+const CODE_RE = /^[0-9a-f]{48}$/;
 
 export default function BookPage() {
-  const { userId } = useParams<{ userId: string }>();
-  const [, setLocation] = useLocation();
+  useNoReferrer();
+  const { slug: slugParam } = useParams<{ slug: string }>(); 
+  const slug = slugParam && SLUG_RE.test(slugParam) ? slugParam : null;
   const { toast } = useToast();
-  const [selectedDate, setSelectedDate] = useState<Date | null>(null);
-  const [selectedSlot, setSelectedSlot] = useState<AvailableSlot | null>(null);
-  const [candidateName, setCandidateName] = useState("");
-  const [candidateEmail, setCandidateEmail] = useState("");
-  const [jobId, setJobId] = useState<string | null>(null);
-  const [candidateId, setCandidateId] = useState<number | null>(null);
-  const [bookingSuccess, setBookingSuccess] = useState<{
-    candidateName: string;
-    candidateEmail: string;
-    scheduledDate: string;
-  } | null>(null);
 
-  // Override global overflow hidden for this public page (must be before any conditional returns)
-  useEffect(() => {
-    const html = document.documentElement;
-    const body = document.body;
-    const root = document.getElementById('root');
-    
-    const originalHtmlOverflow = html.style.overflow;
-    const originalBodyOverflow = body.style.overflow;
-    const originalRootOverflow = root?.style.overflow;
-    
-    html.style.overflow = 'auto';
-    body.style.overflow = 'auto';
-    if (root) root.style.overflow = 'auto';
-    
-    return () => {
-      html.style.overflow = originalHtmlOverflow;
-      body.style.overflow = originalBodyOverflow;
-      if (root) root.style.overflow = originalRootOverflow || '';
-    };
-  }, []);
+  // The personal code arrives in the link. Keep it in memory and take it out of the address bar right away.
+  const [code] = useState<string | null>(() => { const c = new URLSearchParams(window.location.search).get("code"); return c && CODE_RE.test(c) ? c : null; });
+  useEffect(() => { if (window.location.search) window.history.replaceState(null, "", window.location.pathname); }, []);
 
-  // Get jobId and candidateId from URL params if present
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const jobIdParam = params.get("jobId");
-    const candidateIdParam = params.get("candidateId");
-    if (jobIdParam) setJobId(jobIdParam);
-    if (candidateIdParam) setCandidateId(parseInt(candidateIdParam));
-  }, []);
+  const [day, setDay] = useState<string | null>(null);
+  const [slot, setSlot] = useState<Slot | null>(null);
+  const [email, setEmail] = useState("");
+  const [done, setDone] = useState<Slot | null>(null);
+  const [capNonce, setCapNonce] = useState(0);
+  const tokenRef = useRef<string | null>(null);
+  const [hasToken, setHasToken] = useState(false);
+  const onCaptcha = useCallback((t: string) => { tokenRef.current = t; setHasToken(true); }, []);
 
-  // Fetch user info
-  const { data: userInfo, isLoading: isLoadingUserInfo } = useQuery<UserInfo>({
-    queryKey: [`/api/users/${userId}/public`],
-    enabled: !!userId,
+  usePageScroll(); // this page scrolls (the app shell normally does not)
+
+  const { data: info, isLoading: loadingInfo, error: infoError } = useQuery<BookingInfo>({ queryKey: [`/api/public/booking/${slug}`], enabled: !!slug });
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const [range] = useState(() => { const from = new Date(); return { from: from.toISOString(), to: new Date(from.getTime() + 14 * 86_400_000 - 60_000).toISOString() }; });
+  const { data: slotData, isLoading: loadingSlots, error: slotsError } = useQuery<{ slots: Slot[] }>({
+    queryKey: [`/api/public/booking/${slug}/slots?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}`],
+    enabled: !!slug && !!info,
   });
 
-  // Fetch available slots - use stable dates
-  const [startDate] = useState(() => new Date());
-  const [endDate] = useState(() => addDays(startDate, 30));
-  
-  // Build query URL with properly encoded parameters
-  const slotsQueryUrl = userId && userInfo
-    ? `/api/google-calendar/available-slots?${new URLSearchParams({
-        userId: userId,
-        startDate: startDate.toISOString(),
-        endDate: endDate.toISOString(),
-      }).toString()}`
-    : null;
-  
-  const { data: slotsData, isLoading: isLoadingSlots, error: slotsError } = useQuery<{ availableSlots: AvailableSlot[] }>({
-    queryKey: slotsQueryUrl ? [slotsQueryUrl] : ['skip'],
-    enabled: !!userId && !!userInfo && !!slotsQueryUrl, // Only fetch slots if user info is loaded
-    refetchInterval: (query) => {
-      // Don't refetch if there's an error
-      if (query.state.error) return false;
-      return 60000; // Refetch every minute to get updated availability
+  const byDay = (slotData?.slots ?? []).reduce<Record<string, Slot[]>>((a, s) => { (a[format(parseISO(s.start), "yyyy-MM-dd")] ||= []).push(s); return a; }, {});
+  const days = Object.keys(byDay).sort();
+
+  const book = useMutation({
+    mutationFn: async () => {
+      const captchaToken = tokenRef.current;
+      tokenRef.current = null; setHasToken(false); setCapNonce((n) => n + 1); // a security-check answer works once
+      if (!captchaToken) throw new Error("Please wait for the security check to finish, then try again.");
+      return apiJson("POST", `/api/public/booking/${slug}/book`, { email: email.trim(), start: slot!.start, captchaToken, code });
+    },
+    onSuccess: () => { setDone(slot); window.scrollTo({ top: 0 }); },
+    onError: (e: Error) => {
+      // the time may just have been taken: reload the free times and let the person choose again
+      setSlot(null);
+      queryClient.invalidateQueries({ queryKey: [`/api/public/booking/${slug}/slots?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}`] });
+      toast({ title: "Could not book that time", description: e.message, variant: "destructive" });
     },
   });
 
-  // Book interview mutation
-  const bookMutation = useMutation({
-    mutationFn: async (data: {
-      userId: number;
-      candidateName: string;
-      candidateEmail: string;
-      scheduledDate: string;
-      jobId?: number | null;
-      candidateId?: number | null;
-    }) => {
-      const res = await apiRequest("POST", "/api/google-calendar/book", data);
-      return await res.json();
-    },
-    onSuccess: (data: any) => {
-      setBookingSuccess({
-        candidateName,
-        candidateEmail,
-        scheduledDate: selectedSlot!.start,
-      });
-      // Scroll to top to show success message
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    },
-    onError: (error: Error) => {
-      toast({
-        title: "Failed to book interview",
-        description: error.message,
-        variant: "destructive",
-      });
-    },
-  });
+  const Centered = ({ children }: { children: React.ReactNode }) => (
+    <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4"><Card className="w-full max-w-md"><CardContent className="pt-6 text-center">{children}</CardContent></Card></div>
+  );
 
-  // Group slots by date
-  const slotsByDate = (slotsData?.availableSlots || []).reduce((acc, slot) => {
-    const date = format(parseISO(slot.start), "yyyy-MM-dd");
-    if (!acc[date]) acc[date] = [];
-    acc[date].push(slot);
-    return acc;
-  }, {} as Record<string, AvailableSlot[]>);
-
-  const availableDates = Object.keys(slotsByDate).sort();
-
-  const handleDateSelect = (date: string) => {
-    setSelectedDate(parseISO(date));
-    setSelectedSlot(null);
-  };
-
-  const handleSlotSelect = (slot: AvailableSlot) => {
-    setSelectedSlot(slot);
-  };
-
-  const handleBook = () => {
-    if (!selectedSlot || !candidateName || !candidateEmail || !userId) {
-      toast({
-        title: "Please fill in all fields",
-        description: "Name, email, date, and time are required.",
-        variant: "destructive",
-      });
-      return;
-    }
-
-    bookMutation.mutate({
-      userId: parseInt(userId),
-      candidateName,
-      candidateEmail,
-      scheduledDate: selectedSlot.start,
-      jobId: jobId ? parseInt(jobId) : null,
-      candidateId: candidateId || null,
-    });
-  };
-
-  if (!userId) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <Card className="w-full max-w-md">
-          <CardContent className="pt-6">
-            <p className="text-center text-red-600">Invalid booking link</p>
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
-
-  if (isLoadingUserInfo) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <Card className="w-full max-w-md">
-          <CardContent className="pt-6">
-            <div className="flex items-center justify-center">
-              <Loader2 className="h-6 w-6 animate-spin text-primary" />
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
-
-  if (!userInfo) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <Card className="w-full max-w-md">
-          <CardContent className="pt-6">
-            <p className="text-center text-red-600">
-              {slotsError ? "Google Calendar is not connected for this user" : "User not found or Google Calendar not connected"}
-            </p>
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
+  if (!slug || !code) return <Centered><p className="text-red-600">This booking link is not complete. Please open the full link from your invitation email again.</p></Centered>;
+  if (loadingInfo) return <Centered><Loader2 className="h-6 w-6 animate-spin text-primary mx-auto" /></Centered>;
+  if (!info) return <Centered><p className="text-red-600">{(infoError as { status?: number } | null)?.status === 404 ? "This booking link is not valid any more. Please ask for a new invitation." : "The booking page could not be loaded. Please try again in a moment."}</p></Centered>;
 
   return (
-    <div className="min-h-screen bg-gray-50 py-12 px-4" style={{ minHeight: '100vh', overflowY: 'auto' }}>
+    <div className="min-h-screen bg-gray-50 py-12 px-4">
       <div className="max-w-4xl mx-auto">
         <Card>
           <CardHeader>
-            <CardTitle className="text-2xl">
-              {bookingSuccess ? "Interview Scheduled!" : "Schedule an Interview"}
-            </CardTitle>
-            <CardDescription>
-              {bookingSuccess 
-                ? "Your interview has been successfully scheduled"
-                : userInfo 
-                  ? `Book a time with ${userInfo.fullName}` 
-                  : "Select a date and time for your interview"}
-            </CardDescription>
+            <CardTitle className="text-2xl">{done ? "Interview scheduled" : "Schedule your interview"}</CardTitle>
+            <CardDescription>{done ? "Your interview is booked." : `${info.company}: book ${info.slotMinutes} minutes with ${info.interviewerName}. Times are shown in your time zone (${zone}).`}</CardDescription>
           </CardHeader>
           <CardContent className="space-y-6 pb-8">
-            {/* Success Message */}
-            {bookingSuccess && (
+            {done ? (
               <div className="text-center py-8">
-                <div className="flex justify-center mb-4">
-                  <div className="rounded-full bg-green-100 p-4">
-                    <CheckCircle className="h-12 w-12 text-green-600" />
+                <div className="flex justify-center mb-4"><div className="rounded-full bg-green-100 p-4"><CheckCircle className="h-12 w-12 text-green-600" /></div></div>
+                <h2 className="text-2xl font-semibold text-gray-900 mb-2">You're all set!</h2>
+                <div className="bg-gray-50 border rounded-lg p-6 my-6 inline-block">
+                  <p className="text-xl font-semibold text-gray-900">{format(parseISO(done.start), "EEEE, MMMM d, yyyy")}</p>
+                  <p className="text-lg text-gray-700 mt-1">{format(parseISO(done.start), "h:mm a")} ({zone})</p>
+                </div>
+                <p className="text-sm text-gray-500">You will get a calendar invitation at the email address you entered.</p>
+              </div>
+            ) : (<>
+              <div className="max-w-md">
+                <Label htmlFor="bk-email">Your email address *</Label>
+                <Input id="bk-email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="The address this invitation was sent to" />
+              </div>
+              <div>
+                <Label>Pick a date *</Label>
+                {loadingSlots ? <div className="flex justify-center py-8"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div>
+                  : slotsError ? <p className="text-sm text-red-700 mt-2">{(slotsError as Error).message}</p>
+                  : days.length === 0 ? <p className="text-sm text-muted-foreground mt-2">No times are free in the next 14 days. Please contact the team.</p> : (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2 mt-2">
+                    {days.map((d) => (
+                      <Button key={d} variant={day === d ? "default" : "outline"} onClick={() => { setDay(d); setSlot(null); }} className="h-auto py-3 flex flex-col">
+                        <span className="text-xs opacity-70">{format(parseISO(d), "EEE")}</span><span className="text-lg font-semibold">{format(parseISO(d), "d")}</span><span className="text-xs opacity-70">{format(parseISO(d), "MMM")}</span>
+                      </Button>
+                    ))}
+                  </div>)}
+              </div>
+              {day && (
+                <div>
+                  <Label>Pick a time *</Label>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 mt-2">
+                    {byDay[day]?.map((s) => <Button key={s.start} variant={slot?.start === s.start ? "default" : "outline"} onClick={() => setSlot(s)} className="h-auto py-2">{format(parseISO(s.start), "h:mm a")}</Button>)}
                   </div>
-                </div>
-                <h2 className="text-2xl font-semibold text-gray-900 mb-2">
-                  You're all set!
-                </h2>
-                <p className="text-lg text-gray-600 mb-6">
-                  Your interview has been scheduled for
-                </p>
-                <div className="bg-gray-50 border border-gray-200 rounded-lg p-6 mb-6 inline-block">
-                  <p className="text-xl font-semibold text-gray-900">
-                    {format(parseISO(bookingSuccess.scheduledDate), "EEEE, MMMM d, yyyy")}
-                  </p>
-                  <p className="text-lg text-gray-700 mt-1">
-                    {format(parseISO(bookingSuccess.scheduledDate), "h:mm a")}
-                  </p>
-                </div>
-                <div className="space-y-4">
-                  <p className="text-sm text-gray-600">
-                    A confirmation email has been sent to <strong>{bookingSuccess.candidateEmail}</strong>
-                  </p>
-                  <p className="text-sm text-gray-500">
-                    You'll receive a calendar invitation with all the details. We look forward to speaking with you!
-                  </p>
-                </div>
-              </div>
-            )}
-            
-            {/* Booking Form - Hide when success */}
-            {!bookingSuccess && (
-              <>
-            {/* Candidate Information */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <Label htmlFor="candidate-name">Your Name *</Label>
-                <Input
-                  id="candidate-name"
-                  value={candidateName}
-                  onChange={(e) => setCandidateName(e.target.value)}
-                  placeholder="John Doe"
-                  required
-                />
-              </div>
-              <div>
-                <Label htmlFor="candidate-email">Your Email *</Label>
-                <Input
-                  id="candidate-email"
-                  type="email"
-                  value={candidateEmail}
-                  onChange={(e) => setCandidateEmail(e.target.value)}
-                  placeholder="john@example.com"
-                  required
-                />
-              </div>
-            </div>
-
-            {/* Date Selection */}
-            <div>
-              <Label>Select a Date *</Label>
-              {isLoadingSlots ? (
-                <div className="flex flex-col items-center justify-center py-8">
-                  <Loader2 className="h-6 w-6 animate-spin text-primary mb-2" />
-                  <p className="text-sm text-muted-foreground">Loading available dates...</p>
-                </div>
-              ) : slotsError ? (
-                <div className="p-4 bg-red-50 border border-red-200 rounded-lg mt-2">
-                  <p className="text-sm text-red-800">
-                    {slotsError instanceof Error ? slotsError.message : "Failed to load available dates. Please try again later."}
-                  </p>
-                </div>
-              ) : availableDates.length === 0 ? (
-                <p className="text-sm text-muted-foreground mt-2">No available dates in the next 30 days</p>
-              ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2 mt-2">
-                  {availableDates.map((date) => (
-                    <Button
-                      key={date}
-                      variant={selectedDate && format(selectedDate, "yyyy-MM-dd") === date ? "default" : "outline"}
-                      onClick={() => handleDateSelect(date)}
-                      className="h-auto py-3 flex flex-col"
-                    >
-                      <span className="text-xs opacity-70">{format(parseISO(date), "EEE")}</span>
-                      <span className="text-lg font-semibold">{format(parseISO(date), "d")}</span>
-                      <span className="text-xs opacity-70">{format(parseISO(date), "MMM")}</span>
-                    </Button>
-                  ))}
                 </div>
               )}
-            </div>
-
-            {/* Time Slot Selection */}
-            {selectedDate && (
-              <div>
-                <Label>Select a Time *</Label>
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 mt-2">
-                  {slotsByDate[format(selectedDate, "yyyy-MM-dd")]?.map((slot, index) => (
-                    <Button
-                      key={index}
-                      variant={selectedSlot?.start === slot.start ? "default" : "outline"}
-                      onClick={() => handleSlotSelect(slot)}
-                      className="h-auto py-2"
-                    >
-                      {format(parseISO(slot.start), "h:mm a")}
-                    </Button>
-                  ))}
+              {slot && (
+                <div className="pt-4 border-t space-y-4">
+                  <p className="text-sm text-green-900 bg-green-50 border border-green-200 rounded-lg p-3">{format(parseISO(slot.start), "EEEE, MMMM d, yyyy 'at' h:mm a")}</p>
+                  <div className="flex justify-center"><Turnstile key={capNonce} onVerify={onCaptcha} onExpire={() => { tokenRef.current = null; setHasToken(false); }} theme="light" /></div>
+                  <Button className="w-full" size="lg" disabled={book.isPending || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) || !hasToken} onClick={() => book.mutate()}>
+                    {book.isPending ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Booking...</> : <><Calendar className="h-4 w-4 mr-2" />Book interview</>}
+                  </Button>
                 </div>
-              </div>
-            )}
-
-            {/* Book Button */}
-            {selectedSlot && candidateName && candidateEmail && (
-              <div className="pt-4 border-t">
-                <div className="bg-green-50 border border-green-200 rounded-lg p-4 mb-4">
-                  <div className="flex items-center mb-2">
-                    <CheckCircle className="h-5 w-5 text-green-600 mr-2" />
-                    <span className="font-medium text-green-900">Ready to book</span>
-                  </div>
-                  <p className="text-sm text-green-800">
-                    {format(parseISO(selectedSlot.start), "EEEE, MMMM d, yyyy 'at' h:mm a")}
-                  </p>
-                </div>
-                <Button
-                  onClick={handleBook}
-                  disabled={bookMutation.isPending}
-                  className="w-full"
-                  size="lg"
-                >
-                  {bookMutation.isPending ? (
-                    <>
-                      <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                      Booking...
-                    </>
-                  ) : (
-                    <>
-                      <Calendar className="h-4 w-4 mr-2" />
-                      Book Interview
-                    </>
-                  )}
-                </Button>
-              </div>
-            )}
-            </>
-            )}
+              )}
+            </>)}
           </CardContent>
         </Card>
       </div>

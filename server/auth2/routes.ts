@@ -1,0 +1,293 @@
+import { Router, type Request, type RequestHandler, type Response } from "express";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { sql } from "drizzle-orm";
+import { z } from "zod";
+import { randomBytes } from "node:crypto";
+import type { AuthConfig } from "./config";
+import { createAuthenticate } from "./authenticate";
+import { clearSessionCookies, readSessionCookies, setSessionCookies, type SessionTokens } from "./cookies";
+import { InvalidTokenError, type JwtVerifier } from "./jwt";
+import type { TenantApi } from "./tenant-api";
+import { withPublic } from "../tenant/tenant";
+
+export interface Mailer { send(msg: { to: string; subject: string; text: string }): Promise<void> }
+
+export interface AuthRouterDeps {
+  cfg: AuthConfig;
+  verify: JwtVerifier;
+  tenants: TenantApi;
+  mailer: Mailer;
+  /** Bot check for unauthenticated, account-creating endpoints. */
+  verifyCaptcha: (token: string | undefined, ip: string | undefined) => Promise<boolean>;
+  /** Per-IP throttle for login/register/invite endpoints. */
+  rateLimit: RequestHandler;
+  log?: (level: "info" | "warn" | "error", msg: string, meta?: Record<string, unknown>) => void;
+}
+
+const passwordSchema = z.string().min(12).max(128)
+  .regex(/[A-Z]/, "uppercase").regex(/[a-z]/, "lowercase").regex(/[0-9]/, "digit").regex(/[^A-Za-z0-9]/, "symbol");
+const emailSchema = z.string().trim().toLowerCase().email().max(320);
+const nameSchema = z.string().trim().min(1).max(200);
+const GENERIC_LOGIN_ERROR = "Invalid email or password";
+
+const noClient = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } } as const;
+
+function toTokens(s: { access_token: string; refresh_token: string; expires_in: number }): SessionTokens {
+  return { accessToken: s.access_token, refreshToken: s.refresh_token, expiresIn: s.expires_in };
+}
+
+export function createAuthRouter(deps: AuthRouterDeps) {
+  const { cfg } = deps;
+  const log = deps.log ?? (() => {});
+  const anon = (): SupabaseClient => createClient(cfg.supabaseUrl, cfg.anonKey, noClient);
+  const admin = (): SupabaseClient => createClient(cfg.supabaseUrl, cfg.serviceKey, noClient);
+
+  /** null = the refresh token is invalid/revoked (log out); throws on outages so a Supabase blip does not log everyone out. */
+  async function refresh(rt: string): Promise<SessionTokens | null> {
+    const { data, error } = await anon().auth.refreshSession({ refresh_token: rt });
+    if (error) {
+      if (typeof error.status === "number" && [400, 401, 403, 404, 422].includes(error.status)) return null;
+      throw error;
+    }
+    return data.session ? toTokens(data.session) : null;
+  }
+  const baseDeps = { cfg, verify: deps.verify, refresh, tenants: deps.tenants };
+  const authenticate = createAuthenticate(baseDeps);
+  /** Session bootstrap/MFA routes: usable at aal1 (that is how a user reaches aal2) and immune to a stale workspace hint. */
+  const lenient = createAuthenticate(baseDeps, { enforceMfa: false, ignoreWorkspaceHint: true });
+  const optionalAuth = createAuthenticate(baseDeps, { optional: true, ignoreWorkspaceHint: true });
+
+  /** Client acting as the signed-in user (needed for MFA calls). */
+  async function userClient(req: Request): Promise<SupabaseClient> {
+    const c = anon();
+    const t = req.sessionTokens;
+    if (!t?.refresh) throw new InvalidTokenError("session");
+    const { error } = await c.auth.setSession({ access_token: t.access, refresh_token: t.refresh });
+    if (error) throw new InvalidTokenError("session");
+    return c;
+  }
+  /** supabase-js may rotate tokens during a call: persist whatever the client ended with so cookies never go stale. */
+  async function syncCookies(c: SupabaseClient, res: Response) {
+    const s = await c.auth.getSession();
+    if (s.data.session) setSessionCookies(res, toTokens(s.data.session), cfg);
+    return s.data.session;
+  }
+
+  /** profile + first workspace for self-serve owners. app_metadata is server-only (user_metadata is user-editable, so never trusted). */
+  async function bootstrap(userId: string, userMeta: Record<string, unknown> | undefined, appMeta: Record<string, unknown> | undefined) {
+    await deps.tenants.ensureProfile(userId, typeof userMeta?.full_name === "string" ? userMeta.full_name : null);
+    const ws = typeof appMeta?.workspace_name === "string" ? appMeta.workspace_name.trim() : "";
+    if (!ws) return;
+    const m = await deps.tenants.listMemberships(userId);
+    if (!m.length) await deps.tenants.createAccount(userId, ws.slice(0, 200));
+    await admin().auth.admin.updateUserById(userId, { app_metadata: { workspace_name: null } }); // one-shot
+  }
+
+  async function sessionResponse(res: Response, session: { access_token: string; refresh_token: string; expires_in: number }, userMeta: Record<string, unknown> | undefined, appMeta: Record<string, unknown> | undefined, extra: Record<string, unknown> = {}) {
+    const claims = await deps.verify(session.access_token);
+    await bootstrap(claims.userId, userMeta, appMeta);
+    const memberships = await deps.tenants.listMemberships(claims.userId);
+    setSessionCookies(res, toTokens(session), cfg);
+    res.json({ user: { id: claims.userId, email: claims.email }, memberships, aal: claims.aal, ...extra });
+  }
+
+  const r = Router();
+  // Express 4 does not catch rejected promises from async handlers: route them to next(err)
+  for (const m of ["get", "post", "put", "patch", "delete"] as const) {
+    const orig = (r[m] as any).bind(r);
+    (r as any)[m] = (path: string, ...hs: any[]) => orig(path, ...hs.map((h) => (typeof h === "function" && h.length < 4
+      ? (req: Request, res: Response, next: (e?: unknown) => void) => { try { const p = h(req, res, next); if (p && typeof p.catch === "function") p.catch(next); } catch (e) { next(e); } }
+      : h)));
+  }
+
+  // ---- self-serve owner registration ---------------------------------------------------------------
+  // No password is accepted here: otherwise an attacker could register a victim's address with a password they know and
+  // wait for the victim to click "confirm" (pre-hijacking). The auth user is created with a random unknown password; the
+  // emailed link lets the mailbox owner choose the real one (POST /register/complete).
+  const linkTypes = ["signup", "magiclink"] as const;
+  async function sendRegistrationLink(email: string, fullName: string, workspaceName: string) {
+    const randomPw = randomBytes(32).toString("base64url") + "aA1!";
+    let type: (typeof linkTypes)[number] = "signup";
+    const created = await admin().auth.admin.createUser({
+      email, password: randomPw, email_confirm: false,
+      user_metadata: { full_name: fullName }, app_metadata: { workspace_name: workspaceName },
+    });
+    if (created.error || !created.data.user) {
+      // existing address: only an UNCONFIRMED one gets a fresh link (its password is random, so re-sending is harmless)
+      const id = (await withPublic((tx) => tx.execute(sql`select app.unconfirmed_user(${email}::text) as id`))).rows[0] as any;
+      if (!id?.id) { log("info", "register: address already confirmed or rejected"); return; }
+      type = "magiclink";
+    }
+    const link = type === "signup"
+      ? await admin().auth.admin.generateLink({ type: "signup", email, password: randomPw })
+      : await admin().auth.admin.generateLink({ type: "magiclink", email });
+    const hashed = link.data?.properties?.hashed_token;
+    if (link.error || !hashed) { log("error", "register: could not create link"); return; }
+    const url = `${cfg.appUrl}/auth/complete?token_hash=${encodeURIComponent(hashed)}&type=${type}`;
+    await deps.mailer.send({ to: email, subject: "Confirm your HireOS account", text: `Open this link to confirm your email and choose your password:\n\n${url}\n\nIf you did not sign up, ignore this message.` });
+  }
+
+  r.post("/register", deps.rateLimit, async (req, res) => {
+    const body = z.object({ email: emailSchema, fullName: nameSchema, workspaceName: nameSchema, captchaToken: z.string().optional() }).safeParse(req.body);
+    if (!body.success) return res.status(400).json({ message: "Please check the details and try again", fields: body.error.issues.map((i) => i.path.join(".")) });
+    if (!(await deps.verifyCaptcha(body.data.captchaToken, req.ip))) return res.status(400).json({ message: "CAPTCHA verification failed" });
+    // answer first, work afterwards: response time cannot reveal whether the address already exists
+    res.status(202).json({ message: "If this email can be registered, a confirmation link has been sent." });
+    setImmediate(() => {
+      sendRegistrationLink(body.data.email, body.data.fullName, body.data.workspaceName)
+        .catch((e) => log("error", "register failed", { error: (e as Error).message }));
+    });
+  });
+
+  r.post("/register/complete", deps.rateLimit, async (req, res) => {
+    const body = z.object({ tokenHash: z.string().regex(/^[A-Za-z0-9_.-]{8,300}$/), type: z.enum(linkTypes), password: passwordSchema }).safeParse(req.body);
+    if (!body.success) return res.status(400).json({ message: "Please check the details and try again" });
+    const bad = () => res.status(400).json({ message: "This link is not valid or has expired" });
+    const { data, error } = await anon().auth.verifyOtp({ token_hash: body.data.tokenHash, type: body.data.type });
+    if (error || !data.session || !data.user) return bad();
+    const upd = await admin().auth.admin.updateUserById(data.user.id, { password: body.data.password });
+    if (upd.error) { log("error", "register/complete: password set failed"); return res.status(500).json({ message: "Could not finish sign-up, please try again" }); }
+    await sessionResponse(res, data.session, data.user.user_metadata, data.user.app_metadata);
+  });
+
+  // ---- login (also used to re-authenticate before sensitive actions) --------------------------------
+  r.post("/login", deps.rateLimit, async (req, res) => {
+    const body = z.object({ email: emailSchema, password: z.string().min(1).max(128), captchaToken: z.string().optional() }).safeParse(req.body);
+    if (!body.success) return res.status(401).json({ message: GENERIC_LOGIN_ERROR });
+    if (!(await deps.verifyCaptcha(body.data.captchaToken, req.ip))) return res.status(400).json({ message: "CAPTCHA verification failed" });
+    const { data, error } = await anon().auth.signInWithPassword({ email: body.data.email, password: body.data.password });
+    if (error || !data.session) {
+      log("warn", "login failed", { ip: req.ip });
+      return res.status(401).json({ message: GENERIC_LOGIN_ERROR });
+    }
+    const mfaRequired = (data.user.factors ?? []).some((f) => f.status === "verified" && f.factor_type === "totp");
+    await sessionResponse(res, data.session, data.user.user_metadata, data.user.app_metadata, { mfaRequired });
+  });
+
+  // ---- refresh: the refresh cookie is only sent to /api/auth, so the SPA calls this when any API answers 401 ----
+  r.post("/refresh", deps.rateLimit, lenient, (_req, res) => { res.status(204).end(); });
+
+  // ---- logout: revoke the refresh token at Supabase AND clear cookies --------------------------------
+  r.post("/logout", async (req, res) => {
+    const { access, refresh: rt } = readSessionCookies(req, cfg);
+    try {
+      let token: string | undefined = access;
+      let valid = false;
+      if (token) { try { await deps.verify(token); valid = true; } catch { /* expired: try the refresh token */ } }
+      if (!valid && rt && /^[A-Za-z0-9_-]{8,200}$/.test(rt)) token = (await refresh(rt))?.accessToken;
+      if (token) await admin().auth.admin.signOut(token, "local");
+    } catch (e) { log("warn", "logout: could not revoke session", { error: (e as Error).message }); }
+    clearSessionCookies(res, cfg);
+    res.status(204).end();
+  });
+
+  // ---- session info ---------------------------------------------------------------------------------
+  r.get("/me", lenient, async (req, res) => {
+    const fullName = await deps.tenants.fullName(req.auth!.userId).catch(() => null);
+    res.json({ user: { id: req.auth!.userId, email: req.auth!.email, fullName }, aal: req.auth!.aal, memberships: req.memberships, activeAccountId: req.tenant?.accountId ?? null, role: req.tenant?.role ?? null });
+  });
+
+  r.post("/workspace", deps.rateLimit, authenticate, async (req, res) => {
+    const body = z.object({ accountId: z.string().uuid() }).safeParse(req.body);
+    const target = body.success ? req.memberships?.find((m) => m.accountId === body.data.accountId.toLowerCase()) : undefined;
+    if (!target) return res.status(404).json({ message: "Not found" });
+    await deps.tenants.setLastActive(req.auth!.userId, target.accountId);
+    res.json({ activeAccountId: target.accountId, role: target.role });
+  });
+
+  // ---- invitations ----------------------------------------------------------------------------------
+  const tokenSchema = z.string().min(32).max(200);
+  r.post("/invite/peek", deps.rateLimit, async (req, res) => {
+    const body = z.object({ token: tokenSchema }).safeParse(req.body);
+    const row = body.success
+      ? (await withPublic((tx) => tx.execute(sql`select email, account_name, role from app.peek_invitation(${body.data.token}::text)`))).rows[0] as any
+      : undefined;
+    if (!row) return res.status(404).json({ message: "This invitation is not valid" });
+    res.json({ email: row.email, accountName: row.account_name, role: row.role });
+  });
+
+  r.post("/invite/accept", deps.rateLimit, optionalAuth, async (req, res) => {
+    const body = z.object({ token: tokenSchema, password: passwordSchema.optional(), fullName: nameSchema.optional(), captchaToken: z.string().optional() }).safeParse(req.body);
+    if (!body.success) return res.status(400).json({ message: "Please check the details and try again" });
+    const invalid = () => res.status(404).json({ message: "This invitation is not valid" });
+
+    if (req.auth) {
+      // signed in: accept for the verified identity (the database matches the invited email)
+      try {
+        const accountId = await deps.tenants.acceptInvitation(req.auth.userId, body.data.token);
+        await deps.tenants.setLastActive(req.auth.userId, accountId).catch(() => {});
+        return res.json({ accountId });
+      } catch (e) { log("info", "invite/accept refused", { error: (e as Error).message }); return invalid(); }
+    }
+
+    // new user: the emailed token proves they own the address, so the account is created already confirmed
+    if (!body.data.password || !body.data.fullName) return res.status(400).json({ message: "Please check the details and try again" });
+    if (!(await deps.verifyCaptcha(body.data.captchaToken, req.ip))) return res.status(400).json({ message: "CAPTCHA verification failed" });
+    const row = (await withPublic((tx) => tx.execute(sql`select email from app.peek_invitation(${body.data.token}::text)`))).rows[0] as any;
+    if (!row) return invalid();
+    let userId: string | undefined;
+    const created = await admin().auth.admin.createUser({ email: row.email, password: body.data.password, email_confirm: true, user_metadata: { full_name: body.data.fullName } });
+    if (created.data?.user) userId = created.data.user.id;
+    else {
+      // an UNCONFIRMED squatter on this address is taken over: the token holder owns the mailbox
+      const u = (await withPublic((tx) => tx.execute(sql`select app.unconfirmed_user(${row.email}::text) as id`))).rows[0] as any;
+      if (u?.id) {
+        const upd = await admin().auth.admin.updateUserById(u.id, { password: body.data.password, email_confirm: true, user_metadata: { full_name: body.data.fullName } });
+        if (!upd.error) userId = u.id;
+      }
+    }
+    if (!userId) return res.status(409).json({ message: "An account already exists for this email: sign in, then open the invitation link again" });
+    const { data, error } = await anon().auth.signInWithPassword({ email: row.email, password: body.data.password });
+    if (error || !data.session) return res.status(500).json({ message: "Account created: please sign in" });
+    try {
+      await deps.tenants.ensureProfile(userId, body.data.fullName);
+      const accountId = await deps.tenants.acceptInvitation(userId, body.data.token);
+      await deps.tenants.setLastActive(userId, accountId).catch(() => {});
+      await sessionResponse(res, data.session, data.user.user_metadata, data.user.app_metadata, { accountId });
+    } catch (e) { log("info", "invite/accept refused", { error: (e as Error).message }); invalid(); }
+  });
+
+  // ---- MFA (TOTP) -----------------------------------------------------------------------------------
+  r.post("/mfa/enroll", deps.rateLimit, lenient, async (req, res) => {
+    const c = await userClient(req);
+    const { data: factors } = await c.auth.mfa.listFactors();
+    const verified = (factors?.totp ?? []).some((f) => f.status === "verified");
+    // a password-only session must not add a second factor to an account that already has one (that would bypass MFA)
+    if (verified && req.auth!.aal !== "aal2") return res.status(403).json({ message: "Multi-factor authentication required", code: "mfa_required" });
+    for (const f of (factors?.all ?? []).filter((x) => x.status !== "verified")) await c.auth.mfa.unenroll({ factorId: f.id }); // stale half-finished enrolments
+    const { data, error } = await c.auth.mfa.enroll({ factorType: "totp", friendlyName: `hireos-${Date.now()}` });
+    await syncCookies(c, res);
+    if (error || !data) return res.status(400).json({ message: "Could not start enrolment" });
+    res.json({ factorId: data.id, uri: data.totp.uri, secret: data.totp.secret });
+  });
+
+  r.post("/mfa/verify", deps.rateLimit, lenient, async (req, res) => {
+    const body = z.object({ factorId: z.string().uuid(), code: z.string().regex(/^\d{6}$/) }).safeParse(req.body);
+    if (!body.success) return res.status(400).json({ message: "Invalid code" });
+    const c = await userClient(req);
+    const { data, error } = await c.auth.mfa.challengeAndVerify({ factorId: body.data.factorId, code: body.data.code });
+    if (error || !data) return res.status(401).json({ message: "Invalid code" });
+    const session = await syncCookies(c, res);
+    if (!session) return res.status(401).json({ message: "Invalid code" });
+    const claims = await deps.verify(session.access_token);
+    res.json({ aal: claims.aal });
+  });
+
+  r.get("/mfa/factors", lenient, async (req, res) => {
+    const c = await userClient(req);
+    const { data } = await c.auth.mfa.listFactors();
+    await syncCookies(c, res);
+    res.json({ factors: (data?.totp ?? []).map((f) => ({ id: f.id, status: f.status })) });
+  });
+
+  // JSON errors only: never an HTML page or stack trace
+  r.use((err: unknown, _req: Request, res: Response, next: (e?: unknown) => void) => {
+    if (res.headersSent) return next(err);
+    if (err instanceof InvalidTokenError) { clearSessionCookies(res, cfg); return res.status(401).json({ message: "Unauthorized" }); }
+    const infra = err instanceof Error && (err.name === "JWKSTimeout" || (err as any).status === 0 || ((err as any).status >= 500));
+    log("error", "auth route error", { error: err instanceof Error ? err.message : String(err) });
+    res.status(infra ? 503 : 500).json({ message: infra ? "Service temporarily unavailable" : "Something went wrong" });
+  });
+
+  return { router: r, authenticate };
+}

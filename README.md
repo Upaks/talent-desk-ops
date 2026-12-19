@@ -1,109 +1,35 @@
-# HireOS  
-**An Automated Hiring Platform**
+# HireOS
 
-HireOS is a full-stack Applicant Tracking System (ATS) designed to help teams manage job postings, candidates, and hiring workflows in a structured and scalable way.
+**Hiring, organised.** HireOS is a full-stack applicant tracking system for small and mid-sized hiring teams. It brings job postings, candidates, interviews, application forms, automations and reporting into one workspace, with role-based access for everyone on the team.
 
-The platform separates concerns across client, server, API, and background workers, making it suitable for real-world production use and future expansion.
+## Features
 
-**Live Demo:**  
-https://hire-os-lyart.vercel.app
+| Area | What it does |
+| --- | --- |
+| **Dashboard** | A daily desk view: what needs attention, today's schedule, pipeline snapshot, open roles and where applicants come from. |
+| **Job postings** | Create, edit, publish and close roles with a hiring intake, previews and an approval trail. |
+| **Candidates** | Track every applicant through the pipeline, with resumes, notes, comments, email history, stage changes and the full application. |
+| **Interviews** | Schedule, reschedule and reassign interviews, send invitations, share a booking link and collect structured feedback. |
+| **Forms** | Build branded application forms with a live preview, themes, share links and a responses view. |
+| **Analytics** | Funnel, application pace, interview activity, sources, per-job results and time to hire, filtered by date range and job. |
+| **Workflows** | Automate follow-ups: start on a status change, a scheduled or finished interview, or by hand, then send emails, post to Slack, set a status, wait, or continue only if a condition holds. Every run is recorded. |
+| **Integrations** | Google Calendar, Calendly, Gmail, Google Sheets, Slack, GoHighLevel, Airtable, AI resume assistance and CSV import. |
+| **Notifications** | A shared activity feed for the workspace. |
+| **Final approvals** | An executive sign-off step before an offer goes out. |
+| **Team and settings** | Invite people, assign roles, manage email templates and workspace settings. |
 
----
+### Roles
 
-## ✨ Core Features
+Admin, CEO, COO, Director, Project Manager and Hiring Manager. What each person can see and change follows their role.
 
-- **Job Posting Management**
-  - Create and manage job listings
-  - Control job lifecycle and visibility
+## Tech stack
 
-- **Candidate Tracking**
-  - Store and update candidate information
-  - Track candidates through hiring stages
+- **Frontend:** React 18, TypeScript, Vite, Tailwind CSS, shadcn/ui, TanStack Query, wouter
+- **Backend:** Node.js, Express, TypeScript, Zod validation
+- **Data:** PostgreSQL on Supabase, with Supabase Auth and Storage
+- **Background worker:** a separate process that sends queued email and Slack messages and runs workflow steps
+- **Security:** cookie-based sessions, database-level row security, encrypted integration credentials, rate limiting, Cloudflare Turnstile on public forms
 
-- **Structured Hiring Data**
-  - Centralized data model for jobs and candidates
-  - Designed for extensibility and reporting
+## Status
 
-- **API-Driven Architecture**
-  - Clean separation between frontend and backend
-  - Serverless-ready API layer
-
----
-
-## 🏗 Architecture Overview
-
-HireOS follows a modular, production-oriented architecture:
-
-HireOS/
-├── client/ # Frontend application
-├── server/ # Backend application logic
-├── api/ # Serverless API routes (Vercel)
-├── worker/ # Background / async workers
-├── shared/ # Shared types & utilities
-├── scripts/ # Utility scripts
-├── migrations/ # Database migrations
-├── package.json
-└── README.md
-
-
-This structure allows independent scaling of frontend, backend, and workers.
-
----
-
-## 🛠 Tech Stack
-
-### Frontend
-- React
-- TypeScript
-- Vite
-- Tailwind CSS
-
-### Backend
-- Node.js
-- Express-style server architecture
-- API routes optimized for serverless deployment
-
-### Database & ORM
-- PostgreSQL
-- Drizzle ORM
-- SQL migrations
-
-### Tooling & Infrastructure
-- Vercel (deployment)
-- TypeScript (end-to-end)
-- ESLint & modern build tooling
-
----
-
-## ⚙️ Getting Started
-
-### Prerequisites
-- Node.js (v18+ recommended)
-- npm
-
-### Install Dependencies
-
-```bash
-npm install
-
- 
-## 🚀 Deployment
-
-- HireOS is configured for deployment on Vercel.
-
-Deployment steps:
-
-- Push the repository to GitHub
-
-- Import the project into Vercel
-
-- Configure environment variables
-
-## Deploy
-
-- Vercel handles build, serverless APIs, and routing automatically.
-
-## 📌 Project Status
-
-- HireOS is under active development.
-- New features, optimizations, and improvements are being added incrementally.
+Under active development.

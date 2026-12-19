@@ -30,9 +30,9 @@ export async function validateMimeType(buffer: Buffer, filename: string): Promis
   // Check actual file content (not just extension)
   const fileTypeResult = await fileTypeFromBuffer(buffer);
   if (!fileTypeResult) {
-    // Some PDFs might not be detected, but extension check passed
-    // Allow if extension is .pdf
-    return ext === '.pdf';
+    // file-type could not identify it. Accept only if it genuinely starts with the PDF signature,
+    // never on the extension alone (that let any file be renamed to .pdf).
+    return buffer.subarray(0, 5).toString('latin1') === '%PDF-';
   }
 
   return ALLOWED_MIME_TYPES.includes(fileTypeResult.mime);

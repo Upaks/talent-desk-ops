@@ -1,7 +1,8 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
+import { apiJson } from "@/lib/api";
+import { usePageScroll } from "@/hooks/use-page-scroll";
 import { useLocation, useParams } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,7 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Loader2, CheckCircle, Upload, ChevronRight, ChevronLeft } from "lucide-react";
-import { uploadResume } from "@/lib/supabase";
+import { Turnstile } from "@/components/ui/turnstile";
 
 interface FormField {
   id: string;
@@ -34,94 +35,96 @@ interface FormField {
     max?: number;
     step?: number;
     rows?: number;
+    showWhen?: { fieldId: string; operator: "equals" | "notEquals" | "contains" | "empty"; value?: string };
   };
 }
 
-interface FormTemplate {
-  id: number;
-  name: string;
-  description?: string;
-  fields: FormField[];
-  isDefault: boolean;
+/** Used when the job's form has no questions yet, so people can still apply. */
+const BASIC_FIELDS: FormField[] = [
+  { id: "name", type: "text", label: "Full name", required: true },
+  { id: "email", type: "email", label: "Email address", required: true },
+  { id: "phone", type: "phone", label: "Phone number", required: false },
+];
+
+/** Same rule the server uses for conditional questions. */
+function isVisible(f: FormField, answers: Record<string, any>): boolean {
+  const w = f.settings?.showWhen;
+  if (!w) return true;
+  const v = answers[w.fieldId];
+  const t = Array.isArray(v) ? v.join(",") : v === undefined || v === null ? "" : String(v);
+  switch (w.operator) {
+    case "equals": return t === (w.value ?? "");
+    case "notEquals": return t !== (w.value ?? "");
+    case "contains": return t.includes(w.value ?? "");
+    case "empty": return t === "";
+  }
+  return true;
 }
 
-interface Job {
-  id: number;
+const isBlank = (v: unknown) => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
+
+/** What the public job endpoint returns: the job and the form it uses, nothing else about the company. */
+interface PublicJob {
+  company: string;
   title: string;
-  description: string;
-  type: string;
-  department?: string;
-  formTemplateId?: number;
+  description: string | null;
+  department: string | null;
+  employmentType: string | null;
+  skills: string[];
+  acceptingApplications: boolean;
+  form: { name: string | null; fields: FormField[]; settings: { successMessage?: string; redirectUrl?: string } };
 }
+
+const pick = (fields: FormField[], id: string, type: FormField["type"]) => fields.find((f) => f.id === id) ?? fields.find((f) => f.type === type);
 
 export default function ApplyPage() {
+  usePageScroll();
   const [, setLocation] = useLocation();
   const params = useParams();
-  const jobId = params?.jobId ? parseInt(params.jobId) : null;
+  const jobId = params?.jobId && /^[0-9a-f-]{36}$/i.test(params.jobId) ? params.jobId : null;
   const { toast } = useToast();
   const [formData, setFormData] = useState<Record<string, any>>({});
   const [resumeFile, setResumeFile] = useState<File | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [currentPage, setCurrentPage] = useState(0);
+  const [consent, setConsent] = useState(false);
+  const [captcha, setCaptcha] = useState<string | null>(null);
+  const [capNonce, setCapNonce] = useState(0); // a CAPTCHA answer works once; each upload or submit needs a fresh one
+  const captchaRef = useRef<string | null>(null);
+  const onCaptcha = useCallback((t: string) => { captchaRef.current = t; setCaptcha(t); }, []);
+  const freshCaptcha = async () => {
+    for (let i = 0; i < 100; i++) { if (captchaRef.current) { const t = captchaRef.current; captchaRef.current = null; setCaptcha(null); setCapNonce((n) => n + 1); return t; } await new Promise((r) => setTimeout(r, 200)); }
+    throw new Error("The security check did not finish. Please try again.");
+  };
 
-  // Fetch job details
-  const { data: job, isLoading: isLoadingJob } = useQuery<Job>({
-    queryKey: ['/api/jobs', jobId],
-    queryFn: async () => {
-      const res = await fetch(`/api/jobs/${jobId}`, { credentials: 'include' });
-      if (!res.ok) throw new Error('Job not found');
-      return res.json();
-    },
+  // The job and its form come from one public endpoint (no sign-in needed)
+  const { data: job, isLoading: isLoadingJob } = useQuery<PublicJob>({
+    queryKey: [`/api/public/jobs/${jobId}`],
     enabled: !!jobId,
   });
-
-  // Fetch form template (either job-specific or default)
-  const { data: formTemplate, isLoading: isLoadingTemplate } = useQuery<FormTemplate>({
-    queryKey: ['/api/form-templates', job?.formTemplateId || 'default'],
-    queryFn: async () => {
-      if (job?.formTemplateId) {
-        const res = await fetch(`/api/form-templates/${job.formTemplateId}`, { credentials: 'include' });
-        if (res.ok) return res.json();
-      }
-      // Fallback to default template
-      const res = await fetch('/api/form-templates/default');
-      if (!res.ok) throw new Error('No form template found');
-      return res.json();
-    },
-    enabled: !!job,
-  });
+  const formTemplate = job ? { ...job.form, fields: job.form.fields?.length ? job.form.fields : BASIC_FIELDS } : undefined;
+  const isLoadingTemplate = false;
 
   // Reset to first page when template changes
   useEffect(() => {
     if (formTemplate) {
       setCurrentPage(0);
     }
-  }, [formTemplate]);
+  }, [job]);
 
   // Submit application mutation
   const submitApplicationMutation = useMutation({
-    mutationFn: async (data: any) => {
-      const res = await apiRequest("POST", "/api/applications", data);
-      return res.json();
+    mutationFn: async (data: Record<string, unknown>) => {
+      return await apiJson("POST", `/api/public/jobs/${jobId}/apply`, data);
     },
     onSuccess: () => {
       setSubmitted(true);
-      toast({
-        title: "Application submitted",
-        description: "Thank you for your application! We'll be in touch soon.",
-      });
-      // Redirect after 3 seconds
-      setTimeout(() => {
-        setLocation("/");
-      }, 3000);
+      const redirect = job?.form.settings.redirectUrl;
+      if (redirect && redirect.startsWith("https://")) setTimeout(() => { window.location.href = redirect; }, 3000);
     },
     onError: (error: Error) => {
-      toast({
-        title: "Failed to submit application",
-        description: error.message,
-        variant: "destructive",
-      });
+      toast({ title: "Failed to submit application", description: error.message, variant: "destructive" });
     },
   });
 
@@ -159,7 +162,7 @@ export default function ApplyPage() {
     // Validate required fields (only non-pagebreak, non-section fields)
     if (formTemplate) {
       for (const field of formTemplate.fields) {
-        if (field.type !== 'pagebreak' && field.type !== 'section' && field.required && !formData[field.id] && field.type !== 'file') {
+        if (field.type !== 'pagebreak' && field.type !== 'section' && field.required && isVisible(field, formData) && isBlank(formData[field.id]) && field.type !== 'file') {
           toast({
             title: "Validation error",
             description: `${field.label} is required`,
@@ -170,74 +173,50 @@ export default function ApplyPage() {
       }
     }
 
-    // Upload resume if provided (via backend to avoid CORS issues)
-    let resumeUrl: string | null = null;
+    if (!consent) {
+      toast({ title: "Consent needed", description: "Please tick the box to agree to how your application is used.", variant: "destructive" });
+      return;
+    }
+    const fields = formTemplate?.fields ?? [];
+    const nameField = pick(fields, "name", "text"), emailField = pick(fields, "email", "email"), phoneField = pick(fields, "phone", "phone");
+    const name = String(formData[nameField?.id ?? "name"] ?? "").trim(), email = String(formData[emailField?.id ?? "email"] ?? "").trim();
+    const phone = String(formData[phoneField?.id ?? "phone"] ?? "").trim();
+    if (!name || !email) {
+      toast({ title: "Validation error", description: "Your name and email address are required", variant: "destructive" });
+      return;
+    }
+
+    // Upload the résumé first (stored privately by our server; the browser never talks to the storage service)
+    let resumePath: string | undefined;
     if (resumeFile) {
       setIsUploading(true);
       try {
-        console.log("Starting resume upload...", { fileName: resumeFile.name, fileSize: resumeFile.size });
-        
-        // Upload via backend endpoint to avoid CORS issues
-        const formData = new FormData();
-        formData.append('resume', resumeFile);
-        
-        const uploadResponse = await fetch('/api/upload/resume', {
-          method: 'POST',
-          body: formData,
-          credentials: 'include',
-        });
-
-        if (!uploadResponse.ok) {
-          const errorData = await uploadResponse.json().catch(() => ({ message: 'Upload failed' }));
-          throw new Error(errorData.message || `Upload failed: ${uploadResponse.statusText}`);
-        }
-
-        const uploadResult = await uploadResponse.json();
-        resumeUrl = uploadResult.url;
-        
-        console.log("Resume uploaded successfully:", resumeUrl);
-        toast({
-          title: "Resume uploaded",
-          description: "Your resume has been uploaded successfully.",
-        });
+        const body = new FormData();
+        body.append("captchaToken", await freshCaptcha());
+        body.append("resume", resumeFile);
+        resumePath = (await apiJson<{ resumePath: string }>("POST", `/api/public/jobs/${jobId}/resume`, body)).resumePath;
       } catch (error: any) {
-        console.error("Resume upload error:", error);
-        // Show detailed error message
-        const errorMessage = error?.message || error?.toString() || "Unknown error occurred";
-        toast({
-          title: "Failed to upload resume",
-          description: errorMessage + " Please check the browser console for more details.",
-          variant: "destructive",
-        });
-        // Resume upload is REQUIRED - block form submission
+        toast({ title: "Failed to upload resume", description: error?.message || "Please try again.", variant: "destructive" });
         setIsUploading(false);
-        return; // Stop form submission - resume is required
+        return; // a failed upload stops the submission
       } finally {
         setIsUploading(false);
       }
     }
 
-    // Prepare application data (exclude pagebreak and section fields)
-    const applicationData: Record<string, any> = {};
-    if (formTemplate) {
-      for (const field of formTemplate.fields) {
-        if (field.type !== 'file' && field.type !== 'pagebreak' && field.type !== 'section') {
-          applicationData[field.id] = formData[field.id] || null;
-        }
-      }
+    // Answers to the form's own questions (the server checks them against the form again)
+    const answers: Record<string, unknown> = {};
+    for (const field of fields) {
+      if (field.type === "file" || field.type === "pagebreak" || field.type === "section" || !isVisible(field, formData)) continue;
+      const v = formData[field.id];
+      if (v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0)) continue;
+      answers[field.id] = v;
     }
 
-    // Submit application
-    submitApplicationMutation.mutate({
-      jobId,
-      name: formData.name || "",
-      email: formData.email || "",
-      phone: formData.phone || "",
-      location: formData.location || "",
-      resumeUrl,
-      applicationData,
-      source: "website",
-    });
+    let captchaToken: string;
+    try { captchaToken = await freshCaptcha(); }
+    catch (error: any) { toast({ title: "Security check", description: error.message, variant: "destructive" }); return; }
+    submitApplicationMutation.mutate({ name, email, ...(phone ? { phone } : {}), ...(resumePath ? { resumePath } : {}), answers, consent: true, captchaToken });
   };
 
   if (!jobId) {
@@ -270,6 +249,17 @@ export default function ApplyPage() {
     );
   }
 
+  if (!job.acceptingApplications) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="bg-white rounded-lg shadow-md p-8 max-w-md w-full text-center">
+          <h1 className="text-2xl font-bold text-slate-900 mb-2">Applications closed</h1>
+          <p className="text-slate-600">This form is no longer accepting applications.</p>
+        </div>
+      </div>
+    );
+  }
+
   if (submitted) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
@@ -277,9 +267,8 @@ export default function ApplyPage() {
           <CheckCircle className="h-16 w-16 text-green-500 mx-auto mb-4" />
           <h1 className="text-2xl font-bold text-slate-900 mb-2">Application Submitted!</h1>
           <p className="text-slate-600 mb-4">
-            Thank you for applying to <strong>{job.title}</strong>. We've received your application and will review it shortly.
+            {job.form.settings.successMessage ?? <>Thank you for applying to <strong>{job.title}</strong>. We've received your application and will review it shortly.</>}
           </p>
-          <p className="text-sm text-slate-500">You'll be redirected shortly...</p>
         </div>
       </div>
     );
@@ -295,7 +284,7 @@ export default function ApplyPage() {
       acc[acc.length - 1].push(field); // Add to current page
     }
     return acc;
-  }, []) : [];
+  }, []).filter((pg) => pg.length > 0) : []; // two page breaks in a row (or one at the very start or end) must not make an empty page
 
   const totalPages = pages.length || 1;
   const currentFields = pages[currentPage] || [];
@@ -304,7 +293,7 @@ export default function ApplyPage() {
   // Validate current page before moving forward
   const validateCurrentPage = () => {
     for (const field of currentFields) {
-      if (field.type !== 'pagebreak' && field.type !== 'section' && field.required && !formData[field.id] && field.type !== 'file') {
+      if (field.type !== 'pagebreak' && field.type !== 'section' && field.required && isVisible(field, formData) && isBlank(formData[field.id]) && field.type !== 'file') {
         return { valid: false, field: field.label };
       }
     }
@@ -408,7 +397,7 @@ export default function ApplyPage() {
             id={field.id}
             type="number"
             value={formData[field.id] || ""}
-            onChange={(e) => handleFieldChange(field.id, parseFloat(e.target.value) || "")}
+            onChange={(e) => handleFieldChange(field.id, e.target.value === "" ? "" : Number(e.target.value))}
             placeholder={field.placeholder}
             required={field.required}
             className="mt-1"
@@ -507,7 +496,7 @@ export default function ApplyPage() {
             <Input
               id={field.id}
               type="file"
-              accept={field.settings?.accept || ".pdf,.doc,.docx"}
+              accept=".pdf,application/pdf"
               multiple={field.settings?.allowMultiple || false}
               onChange={handleFileChange}
               required={field.required}
@@ -618,7 +607,7 @@ export default function ApplyPage() {
         <div className="bg-white rounded-lg shadow-md p-6 mb-6">
           <h1 className="text-3xl font-bold text-slate-900 mb-2">{job.title}</h1>
           <div className="flex items-center gap-4 text-sm text-slate-600">
-            <span>{job.type}</span>
+            <span>{job.employmentType ?? ""}</span>
             {job.department && <span>• {job.department}</span>}
           </div>
         </div>
@@ -658,7 +647,17 @@ export default function ApplyPage() {
               )}
 
               {/* Current Page Fields */}
-              {currentFields.map((field) => renderField(field))}
+              {currentFields.filter((field) => isVisible(field, formData)).map((field) => renderField(field))}
+
+              {isLastPage && (
+                <div className="space-y-4 border-t pt-4">
+                  <label className="flex items-start gap-2 text-sm text-slate-700">
+                    <Checkbox checked={consent} onCheckedChange={(v) => setConsent(v === true)} className="mt-0.5" />
+                    <span>I agree that {job.company} may store and use my application details, including my résumé, to assess my application and contact me about it.</span>
+                  </label>
+                  <div className="flex justify-center"><Turnstile key={capNonce} onVerify={onCaptcha} theme="light" /></div>
+                </div>
+              )}
 
               {/* Navigation Buttons */}
               <div className="pt-6 border-t">
@@ -679,7 +678,7 @@ export default function ApplyPage() {
                       <Button
                         type="submit"
                         className="flex-1"
-                        disabled={submitApplicationMutation.isPending || isUploading}
+                        disabled={submitApplicationMutation.isPending || isUploading || !consent}
                         size="lg"
                       >
                         {submitApplicationMutation.isPending || isUploading ? (
@@ -707,7 +706,7 @@ export default function ApplyPage() {
                   <Button
                     type="submit"
                     className="w-full"
-                    disabled={submitApplicationMutation.isPending || isUploading}
+                    disabled={submitApplicationMutation.isPending || isUploading || !consent}
                     size="lg"
                   >
                     {submitApplicationMutation.isPending || isUploading ? (

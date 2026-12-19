@@ -1,196 +1,186 @@
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Job } from "@/types";
 import { formatDistanceToNow } from "date-fns";
-import { useState } from "react";
-import { useToast } from "@/hooks/use-toast";
+import { Search } from "lucide-react";
+import type { Job } from "@/types";
+import { jobContractIssues } from "@/lib/job-contract";
 import { logger } from "@/lib/logger";
-// Direct relative path import for the view modal
-import JobViewModal from "./job-view-modal.tsx";
+import JobViewModal from "./job-view-modal";
+import EditJobModal from "./edit-job-modal";
+import JobActionsMenu from "./job-actions-menu";
+import { DeleteJobDialog, StatusPill, statusLabel } from "./jobs-ui";
 
-export default function JobPostingsTable() {
-  const { toast } = useToast();
-  const [selectedJob, setSelectedJob] = useState<Job | null>(null);
-  const [viewModalOpen, setViewModalOpen] = useState(false);
-  
-  // Use timed operation logger for job data fetching
-  const fetchTimer = logger.timeOperation("Fetch jobs data");
-  
-  const { data: jobs, isLoading, error } = useQuery<Job[], Error>({
-    queryKey: ['/api/jobs']
-  });
-  
-  // Log timing on component render after data is loaded
-  if (jobs && !isLoading) {
-    fetchTimer.end("success", { count: jobs.length });
-  } else if (error) {
-    fetchTimer.end("failure", { message: error.message });
-  }
+const FILTERS = ["all", "active", "draft", "review", "closed"] as const;
+type Filter = (typeof FILTERS)[number];
+
+export default function JobPostingsTable({ onCreate, canCreate }: { onCreate?: () => void; canCreate?: boolean }) {
+  const { data: jobs, isLoading, error, refetch } = useQuery<Job[], Error>({ queryKey: ["/api/jobs"] });
+  const [filter, setFilter] = useState<Filter>("all");
+  const [q, setQ] = useState("");
+  const [viewId, setViewId] = useState<string | null>(null);
+  const [editId, setEditId] = useState<string | null>(null);
+  const [deleteId, setDeleteId] = useState<string | null>(null);
+
+  // Check the data once, where it arrives. A mismatch goes to the developer log, never to the person using the page.
+  const warned = useRef("");
+  useEffect(() => {
+    if (!jobs) return;
+    const issues = jobs.flatMap((j) => jobContractIssues(j));
+    const key = Array.from(new Set(issues)).sort().join("|");
+    if (issues.length && key !== warned.current) { warned.current = key; logger.warn("Jobs response differs from the expected shape", { issues: Array.from(new Set(issues)).slice(0, 10) }); }
+  }, [jobs]);
+
+  const list = jobs ?? [];
+  const counts = useMemo(() => {
+    const c: Record<Filter, number> = { all: list.length, active: 0, draft: 0, review: 0, closed: 0 };
+    for (const j of list) if (j.status in c) c[j.status as Filter] += 1;
+    return c;
+  }, [list]);
+  const max = Math.max(1, ...list.map((j) => j.candidateCount ?? 0));
+  const needle = q.trim().toLowerCase();
+  const shown = list.filter((j) =>
+    (filter === "all" || j.status === filter) &&
+    (!needle || `${j.title} ${j.department ?? ""} ${j.employmentType ?? ""}`.toLowerCase().includes(needle)));
+
+  // the open windows always read the latest copy of the job, so an edit shows up straight away
+  const byId = (id: string | null) => (id ? list.find((j) => j.id === id) ?? null : null);
+  const viewJob = byId(viewId), editJob = byId(editId), deleteJob = byId(deleteId);
 
   if (isLoading) {
-    logger.info("Loading job postings");
-    return <JobPostingsTableSkeleton />;
+    return (
+      <div aria-busy="true" aria-label="Loading jobs" className="space-y-px overflow-hidden rounded-[4px] border border-[var(--lp-line)] bg-[var(--lp-line)]">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="flex items-center gap-4 bg-[var(--lp-card)] px-5 py-4">
+            <div className="flex-1 space-y-2"><div className="h-4 w-56 animate-pulse rounded-[2px] bg-[rgba(22,20,15,0.08)] motion-reduce:animate-none" /><div className="h-3 w-32 animate-pulse rounded-[2px] bg-[rgba(22,20,15,0.06)] motion-reduce:animate-none" /></div>
+            <div className="h-4 w-16 animate-pulse rounded-[2px] bg-[rgba(22,20,15,0.08)] motion-reduce:animate-none" />
+          </div>
+        ))}
+      </div>
+    );
   }
 
   if (error) {
-    logger.error("Failed to load jobs", { error: error.message });
-    toast({
-      title: "Error loading jobs",
-      description: error.message,
-      variant: "destructive",
-    });
-    
     return (
-      <div className="text-center py-4 text-red-500">
-        Error loading jobs: {error.message}
+      <div role="alert" className="rounded-[4px] border border-[var(--lp-line)] bg-[var(--lp-card)] px-5 py-8">
+        <p className="text-[15px] text-[var(--lp-signal)]">The job list could not be loaded.</p>
+        <p className="mt-1 text-[13px] text-[var(--lp-muted)]">{error.message}</p>
+        <button type="button" onClick={() => void refetch()} className="lp-focus lp-link mt-3 text-[14px] font-medium text-[var(--lp-green)]">Try again</button>
       </div>
     );
   }
 
-  if (!jobs || jobs.length === 0) {
+  if (list.length === 0) {
     return (
-      <div className="text-center py-8 text-muted-foreground">
-        No job postings found. Create a new hiring request to get started.
+      <div className="rounded-[4px] border border-dashed border-[var(--lp-line-strong)] px-6 py-14 text-center">
+        <p className="lp-serif text-[28px] leading-tight">No jobs yet</p>
+        <p className="mx-auto mt-2 max-w-[44ch] text-[14px] leading-relaxed text-[var(--lp-muted)]">
+          {canCreate ? "A hiring request becomes a job posting with a drafted description and an application link you can share." : "Job postings created by your team will show up here."}
+        </p>
+        {canCreate && <button type="button" onClick={onCreate} className="lp-focus mt-5 inline-flex h-11 items-center rounded-[3px] bg-[var(--lp-green)] px-5 text-[14px] font-medium text-[var(--lp-paper)] hover:bg-[#173d2f]">Start a hiring request</button>}
       </div>
     );
   }
-
-  const handleViewJob = (job: Job) => {
-    const viewTimer = logger.timeOperation("Open job view modal");
-    
-    logger.info(`Viewing job details`, { 
-      jobId: job.id, 
-      title: job.title,
-      status: job.status
-    });
-    
-    setSelectedJob(job);
-    setViewModalOpen(true);
-    
-    viewTimer.end("success", { jobId: job.id });
-  };
-
-  const getStatusBadgeColor = (status: string) => {
-    switch (status) {
-      case 'active':
-        return 'bg-green-100 text-green-800';
-      case 'draft':
-        return 'bg-yellow-100 text-yellow-800';
-      case 'closed':
-        return 'bg-slate-100 text-slate-800';
-      default:
-        return 'bg-blue-100 text-blue-800';
-    }
-  };
-
-  const formatPostedDate = (date: string | null) => {
-    if (!date) return '—';
-    return formatDistanceToNow(new Date(date), { addSuffix: true });
-  };
 
   return (
     <>
-      <div className="shadow overflow-hidden border-b border-slate-200 sm:rounded-lg bg-white">
-        <Table>
-          <TableHeader className="bg-slate-50">
-            <TableRow>
-              <TableHead className="w-[300px]">Job Title</TableHead>
-              <TableHead>Type</TableHead>
-              <TableHead>Candidates</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead>Posted Date</TableHead>
-              <TableHead className="text-right">Actions</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {jobs.map((job) => (
-              <TableRow key={job.id}>
-                <TableCell className="font-medium">
-                  <div>
-                    <div className="font-medium text-slate-900">{job.title}</div>
-                    <div className="text-sm text-slate-500">{job.department || '—'}</div>
-                  </div>
-                </TableCell>
-                <TableCell>{job.type}</TableCell>
-                <TableCell>{job.candidateCount || 0}</TableCell>
-                <TableCell>
-                  <Badge className={getStatusBadgeColor(job.status)}>
-                    {job.status.charAt(0).toUpperCase() + job.status.slice(1)}
-                  </Badge>
-                </TableCell>
-                <TableCell className="text-slate-500">
-                  {formatPostedDate(job.postedDate || null)}
-                </TableCell>
-                <TableCell className="text-right">
-                  <Button 
-                    variant="link" 
-                    className="text-primary hover:text-primary-dark"
-                    onClick={() => handleViewJob(job)}
-                  >
-                    View
-                  </Button>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div role="group" aria-label="Filter by status" className="flex flex-wrap gap-1">
+          {FILTERS.filter((f) => f === "all" || counts[f] > 0 || filter === f).map((f) => (
+            <button
+              key={f}
+              type="button"
+              aria-pressed={filter === f}
+              onClick={() => setFilter(f)}
+              className={`lp-focus inline-flex items-center gap-2 rounded-[3px] px-3 py-1.5 text-[13px] transition-colors ${filter === f ? "bg-[var(--lp-ink)] text-[var(--lp-paper)]" : "text-[var(--lp-ink-2)] hover:bg-[rgba(22,20,15,0.06)]"}`}
+            >
+              {f === "all" ? "All" : statusLabel(f)}
+              <span className={`lp-mono lp-tab text-[12px] ${filter === f ? "text-[rgba(244,241,234,0.7)]" : "text-[var(--lp-muted)]"}`}>{counts[f]}</span>
+            </button>
+          ))}
+        </div>
+        <div className="relative w-full sm:w-72">
+          <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--lp-muted)]" />
+          <input
+            type="search"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Search title or department"
+            aria-label="Search jobs"
+            className="lp-focus h-10 w-full rounded-[3px] border border-[var(--lp-line-strong)] bg-[var(--lp-card)] pl-9 pr-3 text-[14px] text-[var(--lp-ink)] placeholder:text-[rgba(107,102,91,0.75)] focus:border-[var(--lp-green)]"
+          />
+        </div>
       </div>
-      
-      {/* Job View Modal */}
-      {selectedJob && (
+
+      {shown.length === 0 ? (
+        <div className="rounded-[4px] border border-[var(--lp-line)] bg-[var(--lp-card)] px-6 py-10 text-center text-[14px] text-[var(--lp-muted)]">
+          No jobs match.{" "}
+          <button type="button" onClick={() => { setFilter("all"); setQ(""); }} className="lp-focus lp-link font-medium text-[var(--lp-green)]">Clear filters</button>
+        </div>
+      ) : (
+        <div className="overflow-hidden rounded-[4px] border border-[var(--lp-line)] bg-[var(--lp-card)]">
+          <table className="w-full text-left">
+            <caption className="sr-only">Job postings</caption>
+            <thead>
+              <tr className="border-b border-[var(--lp-line)] text-[12px] text-[var(--lp-muted)]">
+                <th scope="col" className="px-5 py-3 font-normal">Job</th>
+                <th scope="col" className="hidden px-3 py-3 font-normal md:table-cell">Status</th>
+                <th scope="col" className="hidden w-[22%] px-3 py-3 font-normal sm:table-cell">Applicants</th>
+                <th scope="col" className="hidden px-3 py-3 font-normal lg:table-cell">Posted</th>
+                <th scope="col" className="w-14 px-3 py-3"><span className="sr-only">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((job) => {
+                const n = job.candidateCount ?? 0;
+                return (
+                  <tr key={job.id} onClick={() => setViewId(job.id)} className="cursor-pointer border-b border-[var(--lp-line)] transition-colors last:border-b-0 hover:bg-[var(--lp-paper)]">
+                    <td className="min-w-0 px-5 py-3.5">
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); setViewId(job.id); }}
+                        className="lp-focus block max-w-full text-left"
+                      >
+                        <span className="block truncate text-[15px] font-medium text-[var(--lp-ink)]">{job.title}</span>
+                      </button>
+                      <span className="mt-0.5 block truncate text-[13px] text-[var(--lp-muted)]">
+                        {[job.department, job.employmentType].filter(Boolean).join(" · ") || "No department"}
+                        <span className="md:hidden"> · {statusLabel(job.status)}</span>
+                      </span>
+                    </td>
+                    <td className="hidden px-3 py-3.5 md:table-cell"><StatusPill status={job.status} /></td>
+                    <td className="hidden px-3 py-3.5 sm:table-cell">
+                      <span className="flex items-center gap-2.5">
+                        <span className="lp-mono lp-tab w-7 text-right text-[14px] text-[var(--lp-ink)]">{n}</span>
+                        <span aria-hidden className="h-[5px] flex-1 rounded-full bg-[rgba(22,20,15,0.07)]"><span className="block h-full rounded-full bg-[var(--lp-green)]" style={{ width: `${(n / max) * 100}%` }} /></span>
+                      </span>
+                    </td>
+                    <td className="hidden px-3 py-3.5 text-[13px] text-[var(--lp-muted)] lg:table-cell">
+                      {job.postedAt ? formatDistanceToNow(new Date(job.postedAt), { addSuffix: true }) : "Not posted"}
+                    </td>
+                    <td className="px-3 py-2.5 text-right">
+                      <JobActionsMenu job={job} onView={() => setViewId(job.id)} onEdit={() => setEditId(job.id)} onDelete={() => setDeleteId(job.id)} />
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="mt-3 text-[12px] text-[var(--lp-muted)]" aria-live="polite">Showing {shown.length} of {list.length} {list.length === 1 ? "job" : "jobs"}.</p>
+
+      {viewJob && (
         <JobViewModal
-          open={viewModalOpen}
-          onOpenChange={setViewModalOpen}
-          job={selectedJob}
-          onClose={() => setViewModalOpen(false)}
+          open
+          job={viewJob}
+          onOpenChange={(o) => { if (!o) setViewId(null); }}
+          onClose={() => setViewId(null)}
+          onEdit={() => { setViewId(null); setEditId(viewJob.id); }}
+          onDelete={() => setDeleteId(viewJob.id)}
         />
       )}
+      {editJob && <EditJobModal open job={editJob} onOpenChange={(o) => { if (!o) setEditId(null); }} />}
+      <DeleteJobDialog job={deleteJob} open={!!deleteJob} onOpenChange={(o) => { if (!o) setDeleteId(null); }} onDeleted={() => setViewId((v) => (v === deleteId ? null : v))} />
     </>
-  );
-}
-
-function JobPostingsTableSkeleton() {
-  return (
-    <div className="shadow overflow-hidden border-b border-slate-200 sm:rounded-lg bg-white">
-      <Table>
-        <TableHeader className="bg-slate-50">
-          <TableRow>
-            <TableHead className="w-[300px]">Job Title</TableHead>
-            <TableHead>Type</TableHead>
-            <TableHead>Candidates</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead>Posted Date</TableHead>
-            <TableHead className="text-right">Actions</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {[...Array(3)].map((_, index) => (
-            <TableRow key={index}>
-              <TableCell>
-                <div>
-                  <Skeleton className="h-5 w-40 mb-1" />
-                  <Skeleton className="h-4 w-24" />
-                </div>
-              </TableCell>
-              <TableCell><Skeleton className="h-5 w-20" /></TableCell>
-              <TableCell><Skeleton className="h-5 w-10" /></TableCell>
-              <TableCell><Skeleton className="h-5 w-16" /></TableCell>
-              <TableCell><Skeleton className="h-5 w-24" /></TableCell>
-              <TableCell className="text-right"><Skeleton className="h-5 w-12 ml-auto" /></TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
   );
 }

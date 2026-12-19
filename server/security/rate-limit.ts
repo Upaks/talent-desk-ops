@@ -7,17 +7,28 @@ import rateLimit from 'express-rate-limit';
 import type { Request } from 'express';
 
 /**
+ * The new app signs people in with httpOnly cookies (see server/auth2/cookies.ts), not the old
+ * session login, so "signed in" here means "sent our access cookie". This is only used to pick a
+ * limit; the real check happens in the auth middleware, so a fake cookie gains nothing but a
+ * higher request rate.
+ */
+function looksSignedIn(req: Request): boolean {
+  const c = req.headers.cookie;
+  return !!c && /(?:^|;\s*)(?:__Host-)?hireos_at=/.test(c);
+}
+
+/**
  * General API rate limiter
  * - Authenticated users: 1000 requests per minute
- * - Unauthenticated: 20 requests per minute
+ * - Everyone else (public pages such as apply and booking): 240 requests per minute
  */
 export const apiRateLimiter = rateLimit({
   windowMs: 1 * 60 * 1000, // 1 minute
   max: (req: Request) => {
-    if (req.isAuthenticated && req.isAuthenticated()) {
+    if (looksSignedIn(req)) {
       return 1000;
     }
-    return 20;
+    return 240;
   },
   message: {
     error: 'Too many requests, please try again later',
@@ -51,7 +62,7 @@ export const authRateLimiter = rateLimit({
 export const sensitiveRateLimiter = rateLimit({
   windowMs: 1 * 60 * 1000, // 1 minute
   max: (req: Request) => {
-    if (req.isAuthenticated && req.isAuthenticated()) {
+    if (looksSignedIn(req)) {
       return 100;
     }
     return 10;
@@ -72,7 +83,7 @@ export const sensitiveRateLimiter = rateLimit({
 export const uploadRateLimiter = rateLimit({
   windowMs: 60 * 60 * 1000, // 1 hour
   max: (req: Request) => {
-    if (req.isAuthenticated && req.isAuthenticated()) {
+    if (looksSignedIn(req)) {
       return 20;
     }
     return 5;

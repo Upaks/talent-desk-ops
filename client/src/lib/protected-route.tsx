@@ -1,6 +1,7 @@
 import { useAuth } from "@/hooks/use-auth";
 import { Loader2 } from "lucide-react";
 import { Redirect, Route } from "wouter";
+import { MfaGate } from "@/components/auth/mfa-gate";
 
 interface ProtectedRouteProps {
   path: string;
@@ -33,6 +34,15 @@ export function ProtectedRoute({
     return (
       <Route path={path}>
         <Redirect to="/auth" />
+      </Route>
+    );
+  }
+
+  // directors and above must finish the authenticator step first
+  if (user.needsMfa) {
+    return (
+      <Route path={path}>
+        <MfaGate />
       </Route>
     );
   }
