@@ -2,7 +2,7 @@
 
 **Hiring, organised.** HireOS is a full-stack applicant tracking system (ATS) for small and mid-sized hiring teams. It keeps job postings, candidates, interviews, application forms, automations and reporting in one workspace, with access that follows each person's role.
 
-![HireOS dashboard](assets/screenshots/dashboard.png)
+<img src="assets/screenshots/dashboard.png" alt="HireOS dashboard" width="600">
 
 ## Contents
 
@@ -64,25 +64,25 @@ Admin, CEO, COO, Director, Project Manager and Hiring Manager. What each person 
 > The screenshots show the real interface running against **made-up sample data** (the names, companies and numbers are invented). No real accounts or personal data appear.
 
 ### Dashboard
-![Dashboard with hiring pipeline, items needing attention and open roles](assets/screenshots/dashboard.png)
+<img src="assets/screenshots/dashboard.png" alt="Dashboard with hiring pipeline, items needing attention and open roles" width="600">
 
 ### Job postings
-![Job postings list with status, applicant counts and filters](assets/screenshots/jobs.png)
+<img src="assets/screenshots/jobs.png" alt="Job postings list with status, applicant counts and filters" width="600">
 
 ### Candidates
-![Candidate list with stage, job match and application date](assets/screenshots/candidates.png)
+<img src="assets/screenshots/candidates.png" alt="Candidate list with stage, job match and application date" width="600">
 
 ### Interviews
-![Interview schedule grouped by day with status and interviewer](assets/screenshots/interviews.png)
+<img src="assets/screenshots/interviews.png" alt="Interview schedule grouped by day with status and interviewer" width="600">
 
 ### Analytics
-![Analytics with hiring funnel and outcome breakdown](assets/screenshots/analytics.png)
+<img src="assets/screenshots/analytics.png" alt="Analytics with hiring funnel and outcome breakdown" width="600">
 
 ### Forms
-![Application forms list showing which jobs use each form](assets/screenshots/forms.png)
+<img src="assets/screenshots/forms.png" alt="Application forms list showing which jobs use each form" width="600">
 
 ### Workflows
-![Workflow list with triggers, steps and latest run result](assets/screenshots/workflows.png)
+<img src="assets/screenshots/workflows.png" alt="Workflow list with triggers, steps and latest run result" width="600">
 
 ## 5. Application architecture
 
