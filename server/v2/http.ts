@@ -1,6 +1,7 @@
 import type { Request, RequestHandler, Response } from "express";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
+import { nameProblem } from "../security/names";
 import type { Tx } from "../tenant/tenant";
 
 export const uuidSchema = z.string().uuid();
@@ -16,7 +17,7 @@ export function h(fn: (req: Request, res: Response) => Promise<unknown>): Reques
 }
 
 export function badRequest(res: Response, error: z.ZodError) {
-  return res.status(400).json({ message: "Please check the details and try again", fields: error.issues.map((i) => i.path.join(".")) });
+  return res.status(400).json({ message: nameProblem(error) ?? "Please check the details and try again", fields: error.issues.map((i) => i.path.join(".")) });
 }
 
 export const notFound = (res: Response) => res.status(404).json({ message: "Not found" });

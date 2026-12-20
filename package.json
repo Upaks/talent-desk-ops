@@ -122,7 +122,6 @@
     "@types/supertest": "^7.2.1",
     "@types/three": "^0.182.0",
     "@types/ws": "^8.5.13",
-    "@vercel/node": "^5.5.16",
     "@vitejs/plugin-react": "^4.4.1",
     "autoprefixer": "^10.4.20",
     "cross-env": "^10.1.0",

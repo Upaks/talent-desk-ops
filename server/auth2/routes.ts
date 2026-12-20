@@ -9,8 +9,8 @@ import { clearSessionCookies, readSessionCookies, setSessionCookies, type Sessio
 import { InvalidTokenError, type JwtVerifier } from "./jwt";
 import type { TenantApi } from "./tenant-api";
 import { withPublic, withTenant } from "../tenant/tenant";
-import { displayName } from "../security/names";
-import { confirmAccountEmail, resetPasswordEmail } from "../email/system";
+import { displayName, nameProblem } from "../security/names";
+import { accountExistsEmail, confirmAccountEmail, resetPasswordEmail } from "../email/system";
 
 export interface Mailer { send(msg: { to: string; subject: string; text: string; html?: string }): Promise<void> }
 
@@ -113,6 +113,16 @@ export function createAuthRouter(deps: AuthRouterDeps) {
   // wait for the victim to click "confirm" (pre-hijacking). The auth user is created with a random unknown password; the
   // emailed link lets the mailbox owner choose the real one (POST /register/complete).
   const linkTypes = ["signup", "magiclink"] as const;
+  // at most one "you already have an account" email per address per minute, and 3 per hour
+  const existsMails = new Map<string, { n: number; first: number; last: number }>();
+  function allowMail(map: Map<string, { n: number; first: number; last: number }>, key: string) {
+    const now = Date.now(), t = map.get(key);
+    if (t && (now - t.last < 60_000 || (now - t.first < 3_600_000 && t.n >= 3))) return false;
+    const fresh = t && now - t.first < 3_600_000;
+    map.set(key, { n: fresh ? t.n + 1 : 1, first: fresh ? t.first : now, last: now });
+    if (map.size > 5000) map.forEach((v, k) => { if (now - v.first > 3_600_000) map.delete(k); });
+    return true;
+  }
   async function sendRegistrationLink(email: string, fullName: string, workspaceName: string) {
     const randomPw = randomBytes(32).toString("base64url") + "aA1!";
     let type: (typeof linkTypes)[number] = "signup";
@@ -123,7 +133,16 @@ export function createAuthRouter(deps: AuthRouterDeps) {
     if (created.error || !created.data.user) {
       // existing address: only an UNCONFIRMED one gets a fresh link (its password is random, so re-sending is harmless)
       const id = (await withPublic((tx) => tx.execute(sql`select app.unconfirmed_user(${email}::text) as id`))).rows[0] as any;
-      if (!id?.id) { log("info", "register: address already confirmed or rejected"); return; }
+      if (!id?.id) {
+        // a confirmed account owns this address: tell its owner (and only them) instead of leaving them waiting for an email.
+        // The page already answered everyone the same way, and this is throttled, so it can neither reveal nor be used to spam.
+        const exists = (created.error as { code?: string; message?: string } | null)?.code === "email_exists" || /already (been )?registered|already exists/i.test(created.error?.message ?? "");
+        if (!exists) { log("info", "register: address rejected"); return; }
+        if (!allowMail(existsMails, email)) { log("info", "register: account-exists mail throttled"); return; }
+        await deps.mailer.send({ to: email, ...accountExistsEmail({ signInUrl: `${cfg.appUrl}/auth`, resetUrl: `${cfg.appUrl}/auth/forgot` }) });
+        log("info", "register: told the owner of an existing account");
+        return;
+      }
       type = "magiclink";
     }
     const link = type === "signup"
@@ -137,7 +156,7 @@ export function createAuthRouter(deps: AuthRouterDeps) {
 
   r.post("/register", deps.rateLimit, async (req, res) => {
     const body = z.object({ email: emailSchema, fullName: nameSchema, workspaceName: nameSchema, captchaToken: z.string().optional() }).safeParse(req.body);
-    if (!body.success) return res.status(400).json({ message: "Please check the details and try again", fields: body.error.issues.map((i) => i.path.join(".")) });
+    if (!body.success) return res.status(400).json({ message: nameProblem(body.error) ?? "Please check the details and try again", fields: body.error.issues.map((i) => i.path.join(".")) });
     if (!(await deps.verifyCaptcha(body.data.captchaToken, req.ip))) return res.status(400).json({ message: "CAPTCHA verification failed" });
     // answer first, work afterwards: response time cannot reveal whether the address already exists
     res.status(202).json({ message: "If this email can be registered, a confirmation link has been sent." });
@@ -278,7 +297,7 @@ export function createAuthRouter(deps: AuthRouterDeps) {
 
   r.post("/invite/accept", deps.rateLimit, optionalAuth, async (req, res) => {
     const body = z.object({ token: tokenSchema, password: passwordSchema.optional(), fullName: nameSchema.optional(), captchaToken: z.string().optional() }).safeParse(req.body);
-    if (!body.success) return res.status(400).json({ message: "Please check the details and try again" });
+    if (!body.success) return res.status(400).json({ message: nameProblem(body.error) ?? "Please check the details and try again" });
     const invalid = () => res.status(404).json({ message: "This invitation is not valid" });
 
     if (req.auth) {

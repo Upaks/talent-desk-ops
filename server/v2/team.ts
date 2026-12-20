@@ -5,7 +5,7 @@ import { z } from "zod";
 import { withTenant } from "../tenant/tenant";
 import { requireRole } from "../auth2/authenticate";
 import { audit, badRequest, ctxOf, h, notFound, uuidSchema } from "./http";
-import { displayName } from "../security/names";
+import { displayName, NAME_EMPTY, NAME_SYMBOLS } from "../security/names";
 import { invitationEmail } from "../email/system";
 
 export interface TeamMailer { send(msg: { to: string; subject: string; text: string; html?: string }): Promise<void> }
@@ -65,7 +65,7 @@ export function createTeamRouter(d: TeamDeps) {
 
   // Rename the workspace (admin, CEO, COO). The function checks the role, the name and writes the audit entry.
   r.put("/workspace", d.rateLimit, requireRole(3), h(async (req, res) => {
-    const b = z.object({ name: z.string().transform((s) => s.replace(/\s+/g, " ").trim()).pipe(z.string().min(1).max(100).regex(/^[^\u0000-\u001f\u007f<>\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]+$/, "Use letters, numbers and common punctuation")) }).strict().safeParse(req.body);
+    const b = z.object({ name: z.string().transform((s) => s.replace(/\s+/g, " ").trim()).pipe(z.string().min(1, NAME_EMPTY).max(100, "Use 100 characters or fewer.").regex(/^[^\u0000-\u001f\u007f<>\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]+$/, NAME_SYMBOLS)) }).strict().safeParse(req.body);
     if (!b.success) return badRequest(res, b.error);
     await withTenant(ctxOf(req), (tx) => tx.execute(sql`select app.rename_account(${b.data.name}::text)`));
     res.json({ name: b.data.name });

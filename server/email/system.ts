@@ -62,3 +62,21 @@ export function invitationEmail(p: { inviter: string; company: string; roleLabel
     ],
   });
 }
+
+/**
+ * Someone tried to sign up with an address that already has a confirmed account. Only the owner of the mailbox sees this;
+ * the sign-up page itself answers everyone the same way, so it never reveals which addresses are registered.
+ * The links go to the public sign-in and reset pages (no token inside), so this email carries nothing that grants access.
+ */
+export function accountExistsEmail(p: { signInUrl: string; resetUrl: string }): BuiltEmail {
+  return make("You already have a HireOS account", {
+    preheader: "Someone tried to sign up with this address. You can sign in instead.",
+    heading: "You already have an account",
+    blocks: [
+      { t: "p", text: "Someone, possibly you, tried to sign up for HireOS with this email address. There is already an account for it, so nothing new was created." },
+      { t: "button", label: "Sign in", url: p.signInUrl },
+      { t: "p", text: `Forgotten your password? You can choose a new one here:\n${p.resetUrl}` },
+      { t: "note", text: "If this was not you, you can ignore this email. No one can get into your account without your password." },
+    ],
+  });
+}
