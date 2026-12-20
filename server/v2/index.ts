@@ -74,10 +74,10 @@ export function mountV2(app: Express, o: V2Options) {
   app.use(`${p}/comments`, createCommentsRouter(common));
   app.use(`${p}/members`, createMembersRouter(common));
   app.use(`${p}/interviews`, createInterviewsRouter(common));
-  app.use(`${p}/webhooks`, createWebhooksRouter(o.rateLimit, o.keyring));
+  app.use(`${p}/webhooks`, createWebhooksRouter(o.publicRateLimit ?? o.rateLimit, o.keyring));
   const cal: CalendarDeps = { authenticate: o.authenticate, requireTenant, rateLimit: o.rateLimit, verifyCaptcha: o.verifyCaptcha, keyring: o.keyring, providers: o.calendarProviders, appUrl: o.appUrl, stateKey: o.oauthStateKey, secureCookies: o.secureCookies, oauthPath: `${p}/oauth` };
   app.use(`${p}/calendar`, createCalendarRouter(cal));
-  app.use(`${p}/oauth`, createOAuthCallbackRouter(cal));
+  app.use(`${p}/oauth`, createOAuthCallbackRouter({ ...cal, rateLimit: o.publicRateLimit ?? o.rateLimit })); // anyone can reach the callback: keep the per-IP limit
   app.use(`${p}/public/booking`, createPublicBookingRouter({ ...cal, rateLimit: o.publicRateLimit ?? o.rateLimit }));
   app.use(`${p}/connectors`, createConnectorsRouter({ authenticate: o.authenticate, requireTenant, rateLimit: o.rateLimit, keyring: o.keyring, apis: o.connectors.apis, slack: o.connectors.slack }));
   app.use(`${p}/team`, createTeamRouter({ ...common, rateLimit: o.rateLimit, mailer: o.mailer, appUrl: o.appUrl }));

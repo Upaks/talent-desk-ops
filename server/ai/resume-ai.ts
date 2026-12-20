@@ -9,12 +9,19 @@ export const modelOk = (m: unknown): m is string => typeof m === "string" && /^[
 
 export const realAiClient: AiClient = {
   async complete(apiKey, model, system, user) {
-    const r = await outboundJson("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST", hosts: ["openrouter.ai"], headers: { Authorization: `Bearer ${apiKey}` }, timeoutMs: 60_000, maxBytes: 500_000,
-      body: { model, temperature: 0.1, max_tokens: 1500, messages: [{ role: "system", content: system }, { role: "user", content: user }] },
+    const call = (extra: Record<string, unknown>) => outboundJson("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST", hosts: ["openrouter.ai"], headers: { Authorization: `Bearer ${apiKey}` }, timeoutMs: 90_000, maxBytes: 500_000,
+      body: { model, temperature: 0.1, max_tokens: 4000, messages: [{ role: "system", content: system }, { role: "user", content: user }], ...extra },
     });
-    const text = r?.choices?.[0]?.message?.content;
-    if (typeof text !== "string") throw new Error("Unexpected AI answer");
+    // models that "think" first can spend the whole answer budget on thinking: ask for little thinking, and keep it out of the answer.
+    // A model that does not accept the setting gets the plain request.
+    let r: any;
+    try { r = await call({ reasoning: { effort: "low", exclude: true } }); }
+    catch (e) { if ((e as { status?: number })?.status !== 400) throw e; r = await call({}); }
+    const choice = r?.choices?.[0];
+    const c = choice?.message?.content;
+    const text = typeof c === "string" ? c : Array.isArray(c) ? c.map((p: { text?: unknown }) => (typeof p?.text === "string" ? p.text : "")).join("") : "";
+    if (!text.trim()) throw new Error(choice?.finish_reason === "length" ? "AI answer cut off" : "AI answer empty");
     return text;
   },
 };
@@ -68,14 +75,17 @@ export async function parseResumeText(ai: AiClient, apiKey: string, model: strin
 export function aiFailure(e: unknown): { log: string; hint: string } {
   const status = (e as { status?: number })?.status;
   const name = (e as { name?: string })?.name ?? "error";
-  const log = status ? `${name} (service answered ${status})` : name === "OutboundError" ? `${name}: ${(e as Error).message}` : name;
+  const own = e instanceof Error && e.name === "Error" && /^(AI answer (cut off|empty)|No JSON)$/.test(e.message) ? e.message : ""; // our own short messages only
+  const log = own ? `${name}: ${own}` : status ? `${name} (service answered ${status})` : name === "OutboundError" ? `${name}: ${(e as Error).message}` : name;
   const hint = status === 401 || status === 403 ? "OpenRouter did not accept the saved key. Check it under Integrations."
     : status === 402 ? "The OpenRouter account has no credit left. Add credit and try again."
     : status === 404 || status === 400 ? "OpenRouter could not use the chosen model. Check the model name under Integrations."
     : status === 429 ? "OpenRouter is limiting requests right now. Try again in a minute."
     : status && status >= 500 ? "OpenRouter had a problem on its side. Try again shortly."
     : name === "OutboundError" ? "HireOS could not reach OpenRouter. Check the server's internet connection and try again."
-    : "The AI answered in a way HireOS could not use. Try again.";
+    : own === "AI answer cut off" ? "The model ran out of room before it finished answering. Try another model."
+    : own === "AI answer empty" ? "The model sent back an empty answer. Some free or 'thinking' models do this. Try another model."
+    : "The model's answer wasn't in the format HireOS needs. Retry, or pick a different model under Integrations.";
   return { log, hint };
 }
 

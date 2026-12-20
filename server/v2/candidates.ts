@@ -120,6 +120,13 @@ export function createCandidatesRouter(d: CandidatesDeps) {
     if (!Object.keys(body.data).length) return res.status(400).json({ message: "Nothing to update" });
     const ctx = ctxOf(req);
     if (body.data.expectedSalary != null && rankOf(req.tenant!.role) > 4) return res.status(403).json({ message: "Only directors and above can record expected salary" });
+    // The stage box on the edit form only moves a candidate between the early stages. Decisions have their own actions,
+    // and "completed" interview stages are set by the interview itself or by someone who can decide (director and above).
+    const nextStatus = body.data.status;
+    if (nextStatus) {
+      if (["rejected", "talent_pool", "offer_sent", "offer_accepted"].includes(nextStatus)) return res.status(400).json({ message: "Use the reject, talent pool or offer actions to make that decision" });
+      if (rankOf(req.tenant!.role) > 4 && nextStatus.endsWith("_completed") && nextStatus !== "assessment_completed") return res.status(403).json({ message: "Only directors and above can mark an interview stage as completed" });
+    }
     const c = await withTenant(ctx, async (tx) => {
       const [row] = await tx.update(candidates).set(body.data).where(and(eq(candidates.id, id.data), eq(candidates.accountId, ctx.accountId))).returning();
       if (row) await audit(tx, "candidate.update", "candidate", row.id, { fields: Object.keys(body.data) });

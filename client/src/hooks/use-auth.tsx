@@ -1,4 +1,4 @@
-import { createContext, ReactNode, useContext, useEffect, useState } from "react";
+import { createContext, ReactNode, useContext, useEffect, useLayoutEffect, useState } from "react";
 import { useQuery, useMutation, UseMutationResult } from "@tanstack/react-query";
 import { apiJson, setMfaRequiredHandler, setWorkspace } from "@/lib/api";
 import { queryClient } from "@/lib/queryClient";
@@ -56,7 +56,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => { setMfaRequiredHandler(() => setMfaForced(true)); return () => setMfaRequiredHandler(null); }, []);
   useEffect(() => { if (user0?.aal === "aal2") setMfaForced(false); }, [user0?.aal]);
   // the server decides which workspace a request acts in; keep the header in step with it
-  useEffect(() => { setWorkspace(user?.accountId ?? null); }, [user?.accountId]);
+  // (a layout effect runs before any page below this one starts fetching, so no request goes out with a stale workspace)
+  useLayoutEffect(() => { setWorkspace(user?.accountId ?? null); }, [user?.accountId]);
 
   const fail = (title: string) => (e: Error) => toast({ title, description: e.message, variant: "destructive" });
 
@@ -64,6 +65,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     mutationFn: (c: LoginData) => apiJson("POST", "/api/auth/login", c),
     onSuccess: async () => {
       queryClient.clear(); // nothing from an earlier session may be shown
+      setWorkspace(null); // a different person may be signing in on this browser: the server picks their workspace
       await refetch();
     },
     onError: fail("Login failed"),

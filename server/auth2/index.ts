@@ -12,6 +12,8 @@ export interface MountOptions {
   mailer: Mailer;
   verifyCaptcha: (token: string | undefined, ip: string | undefined) => Promise<boolean>;
   rateLimit: RequestHandler;
+  sessionLimit?: RequestHandler;
+  userLimit?: RequestHandler;
 }
 
 /**
@@ -26,7 +28,7 @@ export function mountAuthV2(app: Express, opts: MountOptions) {
     // public, cookie-less flows that cannot carry our header (offer link, public apply) are protected by their own tokens
     skip: (req) => req.method === "POST" && /^\/api\/(upload\/resume|applications\/public|public\/jobs\/[^/]+\/(apply|resume)|webhooks\/calendar\/[^/]+|public\/booking\/[^/]+\/book|public\/offers\/[^/]+\/respond)$/.test(req.originalUrl.split("?")[0]),
   }));
-  const { router, authenticate } = createAuthRouter({ cfg, verify, tenants: dbTenantApi, mailer: opts.mailer, verifyCaptcha: opts.verifyCaptcha, rateLimit: opts.rateLimit });
+  const { router, authenticate } = createAuthRouter({ cfg, verify, tenants: dbTenantApi, mailer: opts.mailer, verifyCaptcha: opts.verifyCaptcha, rateLimit: opts.rateLimit, sessionLimit: opts.sessionLimit, userLimit: opts.userLimit });
   app.use("/api/auth", router);
   return { authenticate, cfg };
 }

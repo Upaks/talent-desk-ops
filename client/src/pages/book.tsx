@@ -61,10 +61,13 @@ export default function BookPage() {
 
   // The personal code arrives in the link. Keep it in memory and take it out of the address bar right away.
   // (The code may sit after # in the link, which browsers never send to a server, or after ? in older links.)
+  // It is also kept for this tab only (sessionStorage), so a reload does not leave the person with a "link isn't complete" page.
   const [code] = useState<string | null>(() => {
+    const codeKey = `hireos-bookcode-${slugParam ?? ""}`;
     const c = new URLSearchParams(window.location.hash.replace(/^#/, "")).get("code") ?? new URLSearchParams(window.location.search).get("code");
     if (window.location.search || window.location.hash) window.history.replaceState(null, "", window.location.pathname);
-    return c && CODE_RE.test(c) ? c : null;
+    if (c && CODE_RE.test(c)) { try { sessionStorage.setItem(codeKey, c); } catch { /* private mode */ } return c; }
+    try { const kept = sessionStorage.getItem(codeKey); return kept && CODE_RE.test(kept) ? kept : null; } catch { return null; }
   });
   useEffect(() => { const m = document.createElement("meta"); m.name = "robots"; m.content = "noindex, nofollow"; document.head.appendChild(m); return () => { m.remove(); }; }, []);
 
@@ -119,7 +122,7 @@ export default function BookPage() {
     },
   });
 
-  if (!slug || !code) return <Notice icon={<SearchX className="h-10 w-10" />} title="This booking link isn't complete">Open the full link from your invitation email again. If you have already booked, check your email for the confirmation. If it keeps happening, ask the team to send a new invitation.</Notice>;
+  if (!slug || (!code && !done)) return <Notice icon={<SearchX className="h-10 w-10" />} title="This booking link isn't complete">Open the full link from your invitation email again. If you have already booked, check your email for the confirmation. If it keeps happening, ask the team to send a new invitation.</Notice>;
   if (loadingInfo) return <Frame><div role="status" aria-live="polite" className="flex items-center justify-center gap-3 rounded-[4px] border border-[var(--lp-line)] bg-[var(--lp-card)] px-6 py-16 text-[15px] text-[var(--lp-ink-2)]"><Loader2 aria-hidden className="h-5 w-5 animate-spin" />Opening the booking page…</div></Frame>;
   if (!info) {
     const gone = (infoError as { status?: number } | null)?.status === 404;

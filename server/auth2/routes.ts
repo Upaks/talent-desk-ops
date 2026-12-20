@@ -9,6 +9,7 @@ import { clearSessionCookies, readSessionCookies, setSessionCookies, type Sessio
 import { InvalidTokenError, type JwtVerifier } from "./jwt";
 import type { TenantApi } from "./tenant-api";
 import { withPublic, withTenant } from "../tenant/tenant";
+import { displayName } from "../security/names";
 
 export interface Mailer { send(msg: { to: string; subject: string; text: string }): Promise<void> }
 
@@ -21,13 +22,17 @@ export interface AuthRouterDeps {
   verifyCaptcha: (token: string | undefined, ip: string | undefined) => Promise<boolean>;
   /** Per-IP throttle for login/register/invite endpoints. */
   rateLimit: RequestHandler;
+  /** Roomy per-IP limit for session upkeep (refresh, switch/create workspace, MFA setup). */
+  sessionLimit?: RequestHandler;
+  /** Per-user limit for authenticator-code guesses and password changes. */
+  userLimit?: RequestHandler;
   log?: (level: "info" | "warn" | "error", msg: string, meta?: Record<string, unknown>) => void;
 }
 
 const passwordSchema = z.string().min(12).max(128)
   .regex(/[A-Z]/, "uppercase").regex(/[a-z]/, "lowercase").regex(/[0-9]/, "digit").regex(/[^A-Za-z0-9]/, "symbol");
 const emailSchema = z.string().trim().toLowerCase().email().max(320);
-const nameSchema = z.string().trim().min(1).max(200);
+const nameSchema = displayName(200);
 const GENERIC_LOGIN_ERROR = "Invalid email or password";
 
 const noClient = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } } as const;
@@ -54,6 +59,8 @@ export function createAuthRouter(deps: AuthRouterDeps) {
   const baseDeps = { cfg, verify: deps.verify, refresh, tenants: deps.tenants };
   const authenticate = createAuthenticate(baseDeps);
   /** Session bootstrap/MFA routes: usable at aal1 (that is how a user reaches aal2) and immune to a stale workspace hint. */
+  const sessionLim = deps.sessionLimit ?? deps.rateLimit;
+  const perUser = deps.userLimit ?? deps.rateLimit;
   const lenient = createAuthenticate(baseDeps, { enforceMfa: false, ignoreWorkspaceHint: true });
   const optionalAuth = createAuthenticate(baseDeps, { optional: true, ignoreWorkspaceHint: true });
 
@@ -204,7 +211,7 @@ export function createAuthRouter(deps: AuthRouterDeps) {
   });
 
   // ---- refresh: the refresh cookie is only sent to /api/auth, so the SPA calls this when any API answers 401 ----
-  r.post("/refresh", deps.rateLimit, lenient, (_req, res) => { res.status(204).end(); });
+  r.post("/refresh", sessionLim, lenient, (_req, res) => { res.status(204).end(); });
 
   // ---- logout: revoke the refresh token at Supabase AND clear cookies --------------------------------
   r.post("/logout", async (req, res) => {
@@ -226,7 +233,7 @@ export function createAuthRouter(deps: AuthRouterDeps) {
     res.json({ user: { id: req.auth!.userId, email: req.auth!.email, fullName }, aal: req.auth!.aal, memberships: req.memberships, activeAccountId: req.tenant?.accountId ?? null, role: req.tenant?.role ?? null });
   });
 
-  r.post("/workspace", deps.rateLimit, authenticate, async (req, res) => {
+  r.post("/workspace", sessionLim, authenticate, async (req, res) => {
     const body = z.object({ accountId: z.string().uuid() }).safeParse(req.body);
     const target = body.success ? req.memberships?.find((m) => m.accountId === body.data.accountId.toLowerCase()) : undefined;
     if (!target) return res.status(404).json({ message: "Not found" });
@@ -235,7 +242,7 @@ export function createAuthRouter(deps: AuthRouterDeps) {
   });
 
   // ---- a signed-in person starts another workspace of their own (they become its Admin and owner; the database caps it at 5) ----
-  r.post("/workspaces", deps.rateLimit, lenient, async (req, res) => {
+  r.post("/workspaces", sessionLim, lenient, async (req, res) => {
     const body = z.object({ name: z.string().transform((s) => s.replace(/\s+/g, " ").trim()).pipe(z.string().min(1).max(100).regex(/^[^\u0000-\u001f\u007f<>\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]+$/)) }).strict().safeParse(req.body);
     if (!body.success) return res.status(400).json({ message: "Enter a name of up to 100 characters, without < or >" });
     // someone who has set up an authenticator app must have confirmed with it in this session
@@ -310,7 +317,7 @@ export function createAuthRouter(deps: AuthRouterDeps) {
   });
 
   // ---- MFA (TOTP) -----------------------------------------------------------------------------------
-  r.post("/mfa/enroll", deps.rateLimit, lenient, async (req, res) => {
+  r.post("/mfa/enroll", sessionLim, lenient, async (req, res) => {
     const c = await userClient(req);
     const { data: factors } = await c.auth.mfa.listFactors();
     const verified = (factors?.totp ?? []).some((f) => f.status === "verified");
@@ -323,7 +330,7 @@ export function createAuthRouter(deps: AuthRouterDeps) {
     res.json({ factorId: data.id, uri: data.totp.uri, secret: data.totp.secret });
   });
 
-  r.post("/mfa/verify", deps.rateLimit, lenient, async (req, res) => {
+  r.post("/mfa/verify", lenient, perUser, async (req, res) => {
     const body = z.object({ factorId: z.string().uuid(), code: z.string().regex(/^\d{6}$/) }).safeParse(req.body);
     if (!body.success) return res.status(400).json({ message: "Invalid code" });
     const c = await userClient(req);
@@ -347,7 +354,7 @@ export function createAuthRouter(deps: AuthRouterDeps) {
   // signed-in device is signed out afterwards; this one stays signed in.
   // Wrong current-password guesses are also counted per person (a thief with a stolen session can switch IP addresses).
   const pwFails = new Map<string, { n: number; until: number }>();
-  r.post("/password", deps.rateLimit, authenticate, async (req, res) => {
+  r.post("/password", authenticate, perUser, async (req, res) => {
     const f = pwFails.get(req.auth!.userId);
     if (f && f.until > Date.now() && f.n >= 5) return res.status(429).json({ message: "Too many wrong passwords. Try again in a few minutes" });
     const body = z.object({ currentPassword: z.string().min(1).max(128), newPassword: passwordSchema }).safeParse(req.body);

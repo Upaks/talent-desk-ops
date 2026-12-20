@@ -34,7 +34,7 @@ export default function AcceptInvitePage() {
       const r = await apiJson("POST", "/api/auth/invite/accept", { token, ...body });
       try { sessionStorage.removeItem("hireos.next"); } catch { /* ignore */ }
       queryClient.clear();
-      if (r?.accountId) setWorkspace(r.accountId);
+      setWorkspace(r?.accountId ?? null);
       await refreshUser();
       navigate("/dashboard");
     } catch (e: any) { setError(e.message || "This invitation could not be accepted"); }

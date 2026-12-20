@@ -17,6 +17,17 @@ export interface JobsDeps {
 }
 
 // who may do what (the database enforces the publish/close rule and deletes as well)
+const AI_DRAFT_DEADLINE_MS = 40_000;
+class DeadlineError extends Error {}
+/** Resolves with the promise, or rejects with DeadlineError once `ms` have passed (the late answer is ignored). */
+async function withDeadline<T>(p: Promise<T> | undefined, ms: number): Promise<T | undefined> {
+  if (!p) return undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([p, new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new DeadlineError()), ms); })]);
+  } finally { if (timer) clearTimeout(timer); p.catch(() => {}); }
+}
+
 const CAN_EDIT = requireRole(5);   // admin..projectManager
 const CAN_PUBLISH = requireRole(4); // admin..director
 
@@ -47,9 +58,14 @@ export function createJobsRouter(d: JobsDeps) {
     let aiHint: string | undefined;
     if (!description && generateDescription) {
       try {
-        const g = await d.describe?.(ctx, { title: v.title, skills: v.skills?.join(", "), teamContext: v.teamContext ?? undefined, department: v.department ?? undefined, employmentType: v.employmentType ?? null });
+        // never hold the request open past a typical proxy timeout: a slow AI answer falls back to the plain template
+        const g = await withDeadline(d.describe?.(ctx, { title: v.title, skills: v.skills?.join(", "), teamContext: v.teamContext ?? undefined, department: v.department ?? undefined, employmentType: v.employmentType ?? null }), AI_DRAFT_DEADLINE_MS);
         if (g) { description = g.description; suggestedTitle = g.suggestedTitle ?? null; draftedBy = "ai"; }
-      } catch (e) { const f = aiFailure(e); console.error("job description draft failed:", f.log); aiHint = f.hint; /* fall through to the plain template */ }
+      } catch (e) {
+        if (e instanceof DeadlineError) { console.error("job description draft failed: no answer within", AI_DRAFT_DEADLINE_MS / 1000, "seconds"); aiHint = "The AI took too long to answer, so a basic description was used. You can edit it or try again."; }
+        else { const f = aiFailure(e); console.error("job description draft failed:", f.log); aiHint = f.hint; }
+        // fall through to the plain template
+      }
       draftedBy ??= "basic";
       description ??= `# ${v.title}\n\nWe are looking for a talented ${v.title} to join our team.`;
     }

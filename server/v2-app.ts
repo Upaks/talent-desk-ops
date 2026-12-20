@@ -14,7 +14,7 @@ import { realExternalApis } from "./integrations/external-apis";
 import { realSlackSender } from "./integrations/slack";
 import { extractPdfText, realAiClient } from "./ai/resume-ai";
 import { supabaseContractStore, supabaseResumeStore } from "./v2/resume-store";
-import { apiRateLimiter, authRateLimiter, publicRateLimiter } from "./security/rate-limit";
+import { apiRateLimiter, authRateLimiter, publicRateLimiter, sessionRateLimiter, workRateLimiter, mfaRateLimiter } from "./security/rate-limit";
 import { getTurnstileSiteKey, verifyTurnstileToken } from "./security/turnstile";
 import { serveStatic, log } from "./utils";
 
@@ -49,7 +49,7 @@ export async function buildApp() {
   const verifyCaptcha = async (token: string | undefined, ip: string | undefined) => !!token && (await verifyTurnstileToken(token, ip));
   app.get("/api/auth/captcha-config", (_req, res) => res.json({ siteKey: getTurnstileSiteKey(), enabled: true }));
   const mailer = makeMailer();
-  const { authenticate } = mountAuthV2(app, { mailer, verifyCaptcha, rateLimit: authRateLimiter });
+  const { authenticate } = mountAuthV2(app, { mailer, verifyCaptcha, rateLimit: authRateLimiter, sessionLimit: sessionRateLimiter, userLimit: mfaRateLimiter });
   app.get("/api/public/config", (_req, res) => res.json({ turnstileSiteKey: getTurnstileSiteKey() }));
 
   const signingKey = need("CONTEXT_SIGNING_KEY");
@@ -59,7 +59,7 @@ export async function buildApp() {
     calendarProviders: realProviders(),
     oauthStateKey: createHmac("sha256", signingKey).update("oauth-state").digest(),
     secureCookies: !dev,
-    authenticate, rateLimit: authRateLimiter, publicRateLimit: publicRateLimiter, verifyCaptcha,
+    authenticate, rateLimit: workRateLimiter, publicRateLimit: publicRateLimiter, verifyCaptcha,
     connectors: { apis: realExternalApis(), slack: realSlackSender, ai: realAiClient, extractText: extractPdfText },
     resumeStore: supabaseResumeStore(), contractStore: supabaseContractStore(),
     appUrl: need("APP_URL"),

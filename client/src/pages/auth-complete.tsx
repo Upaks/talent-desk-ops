@@ -3,7 +3,7 @@ import { queryClient } from "@/lib/queryClient";
 import { useLocation } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { apiJson } from "@/lib/api";
+import { apiJson, setWorkspace } from "@/lib/api";
 import { useAuth } from "@/hooks/use-auth";
 import { Loader2 } from "lucide-react";
 import { AuthShell, AuthHeading, authUi } from "@/components/auth/auth-shell";
@@ -26,7 +26,7 @@ export default function AuthCompletePage() {
 
   async function submit() {
     setBusy(true); setError(null);
-    try { await apiJson("POST", "/api/auth/register/complete", { tokenHash: kept.tokenHash, type: kept.type, password: pw }); queryClient.clear(); await refreshUser(); navigate("/dashboard"); }
+    try { await apiJson("POST", "/api/auth/register/complete", { tokenHash: kept.tokenHash, type: kept.type, password: pw }); queryClient.clear(); setWorkspace(null); await refreshUser(); navigate("/dashboard"); }
     catch (e: any) { setError(e.message || "This link is not valid or has expired"); }
     finally { setBusy(false); }
   }

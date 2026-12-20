@@ -5,6 +5,7 @@ import { z } from "zod";
 import { withTenant } from "../tenant/tenant";
 import { requireRole } from "../auth2/authenticate";
 import { audit, badRequest, ctxOf, h, notFound, uuidSchema } from "./http";
+import { displayName } from "../security/names";
 
 export interface TeamMailer { send(msg: { to: string; subject: string; text: string }): Promise<void> }
 export interface TeamDeps { authenticate: RequestHandler; requireTenant: RequestHandler; rateLimit: RequestHandler; mailer: TeamMailer; appUrl: string }
@@ -70,7 +71,7 @@ export function createTeamRouter(d: TeamDeps) {
   }));
 
   r.patch("/me", d.rateLimit, h(async (req, res) => {
-    const b = z.object({ fullName: z.string().trim().min(1).max(200) }).strict().safeParse(req.body);
+    const b = z.object({ fullName: displayName(200) }).strict().safeParse(req.body);
     if (!b.success) return badRequest(res, b.error);
     const ctx = ctxOf(req);
     await withTenant(ctx, async (tx) => { await tx.execute(sql`update app.profiles set full_name = ${b.data.fullName}::text where id = ${ctx.userId}::uuid`); await audit(tx, "profile.update", "profile", ctx.userId, {}); });
