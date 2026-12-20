@@ -61,6 +61,14 @@ export function createTeamRouter(d: TeamDeps) {
     res.json({ ok: true });
   }));
 
+  // Rename the workspace (admin, CEO, COO). The function checks the role, the name and writes the audit entry.
+  r.put("/workspace", d.rateLimit, requireRole(3), h(async (req, res) => {
+    const b = z.object({ name: z.string().transform((s) => s.replace(/\s+/g, " ").trim()).pipe(z.string().min(1).max(100).regex(/^[^\u0000-\u001f\u007f<>\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]+$/, "Use letters, numbers and common punctuation")) }).strict().safeParse(req.body);
+    if (!b.success) return badRequest(res, b.error);
+    await withTenant(ctxOf(req), (tx) => tx.execute(sql`select app.rename_account(${b.data.name}::text)`));
+    res.json({ name: b.data.name });
+  }));
+
   r.patch("/me", d.rateLimit, h(async (req, res) => {
     const b = z.object({ fullName: z.string().trim().min(1).max(200) }).strict().safeParse(req.body);
     if (!b.success) return badRequest(res, b.error);

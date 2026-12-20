@@ -5,11 +5,12 @@ import { apiJson } from "@/lib/api";
 import { queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { useAuth } from "@/hooks/use-auth";
 import { btnOutline, btnPrimary, field, hintCls, labelCls } from "@/components/jobs/jobs-ui";
 import { SectionHead } from "./settings-ui";
 
 interface Tpl { key: string; subject: string; body: string; isCustom: boolean }
-interface Resp { variables: string[]; items: Tpl[] }
+interface Resp { variables: string[]; items: Tpl[]; companyName: string; signOff: string | null }
 
 const NAMES: Record<string, string> = {
   welcome: "Application received", interview_invitation: "Interview invitation", interview_confirmation: "Interview confirmation",
@@ -22,17 +23,35 @@ const WHEN: Record<string, string> = {
   assessment: "Sent by a workflow", onboarding: "Sent by a workflow",
 };
 const NEEDS: Record<string, string> = { interview_invitation: "bookingLink", offer: "offerUrl" };
-const VAR_HELP: Record<string, string> = {
-  candidateName: "The candidate's first name", jobTitle: "The job they applied for", companyName: "Your workspace name", senderName: "The person sending it",
-  bookingLink: "Their personal link to pick a time", offerUrl: "Their link to review and answer the offer", interviewTime: "The date and time of the interview",
+/** What each placeholder turns into. `example` is only used for the preview; real emails use the real details. */
+const VARS: Record<string, { what: string; example: string }> = {
+  candidateName: { what: "The candidate's name, as it is on their profile", example: "Amara" },
+  jobTitle: { what: "The job they applied for. If they have none, it reads “the position”", example: "Senior Designer" },
+  companyName: { what: "Your workspace name. It is the name you gave the workspace when you signed up", example: "" },
+  senderName: { what: "Who the email is signed by. See “Who emails are signed by” above", example: "" },
+  bookingLink: { what: "Their own link to pick an interview time. It only works for them", example: "https://yourcompany.com/book/…" },
+  offerUrl: { what: "Their own link to read the offer and accept or decline it", example: "https://yourcompany.com/offer/…" },
+  interviewTime: { what: "The date and time of their interview, in the time zone of the person interviewing", example: "Tuesday 14 May, 10:00 AM" },
 };
+const VAR_HELP: Record<string, string> = Object.fromEntries(Object.entries(VARS).map(([k, v]) => [k, v.what]));
 const KEY = ["/api/email-templates"];
 const wordsIn = (s: string) => Array.from(s.matchAll(/\{\{\s*([A-Za-z]+)\s*\}\}/g), (m) => m[1]);
 
 /** Wording of the emails HireOS sends for your workspace. Plain text only. Same endpoints and rules as before. */
 export default function EmailTemplates() {
   const { toast } = useToast();
+  const { user } = useAuth();
   const { data, isLoading, isError, error, refetch } = useQuery<Resp>({ queryKey: KEY });
+  const [signMode, setSignMode] = useState<"person" | "custom">("person");
+  const [signName, setSignName] = useState("");
+  useEffect(() => { if (data) { setSignMode(data.signOff ? "custom" : "person"); setSignName(data.signOff ?? ""); } }, [data?.signOff]); // eslint-disable-line react-hooks/exhaustive-deps
+  const signBad = signMode === "custom" && (!signName.trim() || /[<>"\\\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/.test(signName));
+  const signDirty = !!data && (signMode === "custom" ? signName.trim() !== (data.signOff ?? "") : !!data.signOff);
+  const saveSign = useMutation({
+    mutationFn: () => apiJson("PUT", "/api/email-templates/sign-off", { name: signMode === "custom" ? signName.trim() : null }),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: KEY }); toast({ title: "Saved", description: signMode === "custom" ? "New emails are signed with this name." : "Emails are signed by the person who sends them." }); },
+    onError: (e: Error) => toast({ title: "Could not save", description: e.message, variant: "destructive" }),
+  });
   const [sel, setSel] = useState("welcome");
   const [pending, setPending] = useState<string | null>(null); // a template the person asked for while this one has unsaved changes
   const [confirmReset, setConfirmReset] = useState(false);
@@ -66,6 +85,13 @@ export default function EmailTemplates() {
     return "";
   }, [current, subject, body, sel, allowed]);
 
+  // the preview fills the placeholders with sample details so you can read the email as a candidate would
+  const sample = useMemo<Record<string, string>>(() => ({
+    ...Object.fromEntries(Object.entries(VARS).map(([k, v]) => [k, v.example])),
+    companyName: data?.companyName || "Your company",
+    senderName: (signMode === "custom" && signName.trim()) || (user?.fullName && user.fullName !== user.email ? user.fullName : "The person sending it"),
+  }), [data?.companyName, signMode, signName, user?.fullName, user?.email]);
+  const fill = (s: string) => s.replace(/\{\{\s*([A-Za-z]+)\s*\}\}/g, (_m, k: string) => sample[k] ?? "");
   const choose = (k: string) => { if (k === sel) return; if (dirty) setPending(k); else setSel(k); };
   const insert = (v: string) => {
     const el = bodyRef.current, tag = `{{${v}}}`;
@@ -86,6 +112,27 @@ export default function EmailTemplates() {
   return (
     <section aria-labelledby="set-emails">
       <SectionHead id="set-emails" title="Email wording" desc="What candidates read. Emails go out from the Gmail account of the person who triggers them. Words in double braces are filled in for each candidate." />
+      <div className="mt-6 border-b border-[var(--lp-line)] pb-6">
+        <h3 className="text-[15px] font-medium">Who emails are signed by</h3>
+        <p className="mt-1 max-w-[62ch] text-[13.5px] leading-relaxed text-[var(--lp-muted)]">
+          This fills {"{{senderName}}"} and the name shown next to the sender's address. The address itself is always the sender's own Gmail, because that is where the email is sent from.
+        </p>
+        <fieldset className="mt-3 space-y-2">
+          <legend className="sr-only">Who emails are signed by</legend>
+          <label className="flex cursor-pointer items-start gap-2.5 text-[14px]"><input type="radio" name="signmode" className="mt-1 accent-[var(--lp-green)]" checked={signMode === "person"} onChange={() => setSignMode("person")} /><span>The person who sends it <span className="text-[var(--lp-muted)]">(standard)</span></span></label>
+          <label className="flex cursor-pointer items-start gap-2.5 text-[14px]"><input type="radio" name="signmode" className="mt-1 accent-[var(--lp-green)]" checked={signMode === "custom"} onChange={() => setSignMode("custom")} /><span>A name I choose, for example “The {data.companyName || "Acme"} hiring team”</span></label>
+        </fieldset>
+        {signMode === "custom" && (
+          <div className="mt-3 max-w-[420px]">
+            <label htmlFor="sign-name" className="sr-only">Name to sign emails with</label>
+            <input id="sign-name" className={field} value={signName} maxLength={80} placeholder={`The ${data.companyName || "Acme"} hiring team`} onChange={(e) => setSignName(e.target.value.replace(/[\r\n]+/g, " "))} />
+            {signBad && signName.trim() === "" && <p className={`${hintCls}`}>Enter the name to sign with.</p>}
+            {signBad && signName.trim() !== "" && <p role="alert" className={`${hintCls} !text-[var(--lp-signal)]`}>Use letters and numbers. The characters &lt; &gt; and " are not allowed.</p>}
+          </div>
+        )}
+        <div className="mt-3"><button type="button" className={btnPrimary} disabled={!signDirty || signBad || saveSign.isPending} onClick={() => saveSign.mutate()}>{saveSign.isPending && <Loader2 aria-hidden className="h-4 w-4 animate-spin" />}Save</button></div>
+      </div>
+
       <div className="mt-6 grid gap-8 lg:grid-cols-[250px_minmax(0,1fr)]">
         <nav aria-label="Emails" className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1 lg:mx-0 lg:block lg:space-y-0.5 lg:overflow-visible lg:px-0 lg:pb-0">
           {data.items.map((t) => {
@@ -122,8 +169,26 @@ export default function EmailTemplates() {
                   className="lp-focus lp-mono rounded-[3px] border border-[var(--lp-line-strong)] bg-[var(--lp-card)] px-2 py-1 text-[12px] text-[var(--lp-ink-2)] hover:border-[var(--lp-ink)]">{`{{${v}}}`}</button>
               ))}
             </div>
-            <p className={hintCls}>Hover a placeholder to see what it becomes. {NEEDS[sel] ? `This email has to keep {{${NEEDS[sel]}}}.` : ""}</p>
+            <p className={hintCls}>{NEEDS[sel] ? `This email has to keep {{${NEEDS[sel]}}}. ` : ""}Each placeholder is replaced with that candidate's own details when the email is sent.</p>
           </fieldset>
+
+          <details className="mt-4 rounded-[3px] border border-[var(--lp-line)] bg-[var(--lp-card)] px-4 py-3">
+            <summary className="lp-focus cursor-pointer text-[14px] font-medium">What each placeholder becomes</summary>
+            <dl className="mt-3 space-y-2.5">
+              {data.variables.map((v) => (
+                <div key={v}><dt className="lp-mono text-[12.5px] text-[var(--lp-ink)]">{`{{${v}}}`}</dt><dd className="text-[13.5px] leading-snug text-[var(--lp-muted)]">{VAR_HELP[v] ?? ""}{sample[v] ? <> · for example <span className="text-[var(--lp-ink-2)]">{sample[v]}</span></> : null}</dd></div>
+              ))}
+            </dl>
+          </details>
+
+          <div className="mt-4">
+            <h4 className="text-[13px] font-medium text-[var(--lp-ink-2)]">Preview with sample details</h4>
+            <div className="mt-2 rounded-[3px] border border-[var(--lp-line)] bg-[var(--lp-paper-2)] px-4 py-3">
+              <p className="text-[14.5px] font-medium text-[var(--lp-ink)]">{fill(subject) || " "}</p>
+              <div className="mt-2 whitespace-pre-wrap break-words text-[14px] leading-relaxed text-[var(--lp-ink-2)]">{fill(body)}</div>
+            </div>
+            <p className={hintCls}>This is how it reads. Each real email uses the real candidate, job and links.</p>
+          </div>
 
           {problem && dirty && <p role="alert" className="mt-4 text-[13.5px] text-[var(--lp-signal)]">{problem}</p>}
 

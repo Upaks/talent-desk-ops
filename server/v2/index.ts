@@ -21,6 +21,7 @@ import { createCalendarRouter, createOAuthCallbackRouter, createPublicBookingRou
 import type { CalendarProviders } from "./calendar-providers";
 import type { Keyring } from "../secrets/keyring";
 import { createAnalyticsRouter } from "./analytics";
+import { createActivityRouter } from "./activity";
 import { createSystemRouter, createWorkflowsRouter } from "./workflows";
 import { createEmailTemplatesRouter, createNotificationsRouter } from "./messaging";
 import { dbErrorHandler } from "./http";
@@ -76,6 +77,7 @@ export function mountV2(app: Express, o: V2Options) {
   app.use(`${p}/email-templates`, createEmailTemplatesRouter(common));
   app.use(`${p}/workflows`, createWorkflowsRouter(common));
   app.use(`${p}/analytics`, createAnalyticsRouter(common));
+  app.use(`${p}/activity`, createActivityRouter(common));
   app.use(`${p}/system`, createSystemRouter(common));
   app.use(`${p}/notifications`, createNotificationsRouter(common));
   app.use(p, dbErrorHandler);

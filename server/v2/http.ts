@@ -36,7 +36,7 @@ export function dbErrorHandler(err: unknown, _req: Request, res: Response, next:
   const code = (err as { code?: string })?.code;
   if (code === "42501") return res.status(403).json({ message: "Forbidden" });
   if (code === "23505") return res.status(409).json({ message: "Conflict" });
-  if (code === "23514" || code === "23503" || code === "22001" || code === "23502") return res.status(400).json({ message: "Please check the details and try again" });
+  if (code === "23514" || code === "23503" || code === "22001" || code === "22023" || code === "23502") return res.status(400).json({ message: "Please check the details and try again" });
   console.error("v2 route error:", err instanceof Error ? err.message.split("params:")[0].slice(0, 300) : "unknown");
   res.status(500).json({ message: "Something went wrong" });
 }

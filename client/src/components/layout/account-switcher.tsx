@@ -1,8 +1,11 @@
+import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { apiJson, setWorkspace } from "@/lib/api";
 import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
-import { Building2, ChevronDown, Check, Loader2 } from "lucide-react";
+import { Building2, ChevronDown, Check, Loader2, Plus } from "lucide-react";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { btnPrimary, btnQuiet, dialogCls, dialogDescCls, dialogHeaderCls, dialogTitleCls, field, footerCls, labelCls } from "@/components/jobs/jobs-ui";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -44,12 +47,24 @@ export default function AccountSwitcher({ currentAccountId, onAccountSwitch }: A
     },
   });
 
-  // Don't show if user only has one account
-  if (isLoading || accounts.length <= 1) {
-    return null;
-  }
+  // Start another workspace of your own. The new one is empty: candidates, jobs and connections are never shared between workspaces.
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState("");
+  const cleanName = newName.replace(/\s+/g, " ").trim();
+  const nameBad = !cleanName || cleanName.length > 100 || /[<>\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/.test(cleanName);
+  const createMutation = useMutation({
+    mutationFn: async () => {
+      // the server already makes the new workspace the active one
+      return (await apiJson<{ accountId: string }>("POST", "/api/auth/workspaces", { name: cleanName })).accountId;
+    },
+    onSuccess: (id) => { setWorkspace(id); toast({ title: "Workspace created", description: `Now viewing ${cleanName}` }); window.location.reload(); },
+    onError: (error: Error) => toast({ title: "Could not create the workspace", description: error.message, variant: "destructive" }),
+  });
+
+  if (isLoading) return null;
 
   const currentAccount = accounts.find(acc => acc.accountId === activeAccountId) || accounts[0];
+  const owned = accounts.filter((a) => a.role === "admin").length; // a rough guide only; the server enforces the limit of 5
 
   const formatRole = (role: string) => {
     switch(role) {
@@ -64,6 +79,7 @@ export default function AccountSwitcher({ currentAccountId, onAccountSwitch }: A
   };
 
   return (
+    <>
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button 
@@ -119,7 +135,30 @@ export default function AccountSwitcher({ currentAccountId, onAccountSwitch }: A
             </div>
           </DropdownMenuItem>
         ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem className="cursor-pointer" onSelect={() => { setNewName(""); setCreating(true); }}>
+          <Plus aria-hidden className="mr-2 h-4 w-4" />New workspace
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+    <Dialog open={creating} onOpenChange={(o) => { if (!createMutation.isPending) setCreating(o); }}>
+      <DialogContent className={dialogCls}>
+        <form onSubmit={(e) => { e.preventDefault(); if (!nameBad && !createMutation.isPending) createMutation.mutate(); }}>
+          <DialogHeader className={dialogHeaderCls}>
+            <DialogTitle className={dialogTitleCls}>New workspace</DialogTitle>
+            <DialogDescription className={dialogDescCls}>A separate space for another company or brand, with its own candidates, jobs, emails and connections. You become its Admin. {owned >= 5 ? "You may already be at the limit of 5 workspaces." : ""}</DialogDescription>
+          </DialogHeader>
+          <div className="px-6 pb-2">
+            <label htmlFor="new-ws-name" className={labelCls}>Workspace name</label>
+            <input id="new-ws-name" className={field} value={newName} maxLength={100} autoFocus autoComplete="off" onChange={(e) => setNewName(e.target.value)} />
+          </div>
+          <DialogFooter className={footerCls}>
+            <button type="button" className={btnQuiet} disabled={createMutation.isPending} onClick={() => setCreating(false)}>Cancel</button>
+            <button type="submit" className={btnPrimary} disabled={nameBad || createMutation.isPending}>{createMutation.isPending && <Loader2 aria-hidden className="h-4 w-4 animate-spin" />}Create workspace</button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+    </>
   );
 }

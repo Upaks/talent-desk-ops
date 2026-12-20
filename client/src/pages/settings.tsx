@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from "react";
 import { Link, useSearch } from "wouter";
-import { ArrowUpRight, Bell, Mail, Plug, ShieldCheck, User, Users } from "lucide-react";
+import { ArrowUpRight, Bell, Building2, History, Mail, Plug, ShieldCheck, User, Users } from "lucide-react";
 import AppShell from "@/components/layout/app-shell";
 import NotificationBell from "@/components/notifications/notification-bell";
 import { useAuth } from "@/hooks/use-auth";
@@ -8,16 +8,20 @@ import ProfileSection from "@/components/settings/profile-section";
 import SecuritySection from "@/components/settings/security-section";
 import TeamSection from "@/components/settings/team-section";
 import EmailTemplates from "@/components/settings/email-templates";
+import WorkspaceSection from "@/components/settings/workspace-section";
+import ActivitySection from "@/components/settings/activity-section";
 import "@/components/jobs/jobs-ui"; // loads the HireOS fonts and design tokens
 
-type Section = "profile" | "security" | "team" | "emails";
+type Section = "profile" | "security" | "team" | "emails" | "activity" | "workspace";
 interface Item { key: Section; label: string; icon: React.ReactNode; workspace?: boolean }
 const ic = "h-4 w-4";
 const ITEMS: Item[] = [
   { key: "profile", label: "Profile", icon: <User aria-hidden className={ic} /> },
   { key: "security", label: "Security", icon: <ShieldCheck aria-hidden className={ic} /> },
+  { key: "workspace", label: "Workspace", icon: <Building2 aria-hidden className={ic} />, workspace: true },
   { key: "team", label: "Team and access", icon: <Users aria-hidden className={ic} />, workspace: true },
   { key: "emails", label: "Email wording", icon: <Mail aria-hidden className={ic} />, workspace: true },
+  { key: "activity", label: "Activity", icon: <History aria-hidden className={ic} />, workspace: true },
 ];
 /** Settings that live on their own page. Linked, not copied, so there is one place to change each. */
 const ELSEWHERE = [
@@ -83,8 +87,10 @@ export default function Settings() {
           <div className="min-w-0">
             {active === "profile" && <ProfileSection />}
             {active === "security" && <SecuritySection />}
+            {active === "workspace" && <WorkspaceSection />}
             {active === "team" && <TeamSection />}
             {active === "emails" && <EmailTemplates />}
+            {active === "activity" && <ActivitySection />}
             <div className="mt-10 border-t border-[var(--lp-line)] pt-5 lg:hidden">
               <p className="mb-2 text-[12px] text-[var(--lp-muted)]">Set up elsewhere</p>
               <ul className="space-y-1">{ELSEWHERE.map((e) => <li key={e.href}><Link href={e.href} className="lp-focus lp-link inline-flex items-center gap-1.5 text-[14px]">{e.label}<ArrowUpRight aria-hidden className="h-3.5 w-3.5" /></Link></li>)}</ul>

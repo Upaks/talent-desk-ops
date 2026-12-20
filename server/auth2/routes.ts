@@ -8,7 +8,7 @@ import { createAuthenticate } from "./authenticate";
 import { clearSessionCookies, readSessionCookies, setSessionCookies, type SessionTokens } from "./cookies";
 import { InvalidTokenError, type JwtVerifier } from "./jwt";
 import type { TenantApi } from "./tenant-api";
-import { withPublic } from "../tenant/tenant";
+import { withPublic, withTenant } from "../tenant/tenant";
 
 export interface Mailer { send(msg: { to: string; subject: string; text: string }): Promise<void> }
 
@@ -195,6 +195,29 @@ export function createAuthRouter(deps: AuthRouterDeps) {
     res.json({ activeAccountId: target.accountId, role: target.role });
   });
 
+  // ---- a signed-in person starts another workspace of their own (they become its Admin and owner; the database caps it at 5) ----
+  r.post("/workspaces", deps.rateLimit, lenient, async (req, res) => {
+    const body = z.object({ name: z.string().transform((s) => s.replace(/\s+/g, " ").trim()).pipe(z.string().min(1).max(100).regex(/^[^\u0000-\u001f\u007f<>\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]+$/)) }).strict().safeParse(req.body);
+    if (!body.success) return res.status(400).json({ message: "Enter a name of up to 100 characters, without < or >" });
+    // someone who has set up an authenticator app must have confirmed with it in this session
+    if (req.auth!.aal !== "aal2") {
+      const c = await userClient(req);
+      const { data, error } = await c.auth.mfa.listFactors();
+      await syncCookies(c, res);
+      if (error) return res.status(503).json({ message: "Could not check your sign-in. Try again in a moment" });
+      if ((data?.totp ?? []).some((f) => f.status === "verified")) return res.status(403).json({ message: "Confirm with your authenticator app first", code: "mfa_required" });
+    }
+    let accountId: string;
+    try { accountId = await deps.tenants.createAccount(req.auth!.userId, body.data.name); }
+    catch (e) {
+      const err = e as { code?: string; message?: string; cause?: { code?: string; message?: string } };
+      if ((err.code === "42501" || err.cause?.code === "42501") && /limit/i.test(`${err.message ?? ""} ${err.cause?.message ?? ""}`)) return res.status(403).json({ message: "You can own up to 5 workspaces" });
+      throw e;
+    }
+    await deps.tenants.setLastActive(req.auth!.userId, accountId).catch(() => {});
+    res.status(201).json({ accountId });
+  });
+
   // ---- invitations ----------------------------------------------------------------------------------
   const tokenSchema = z.string().min(32).max(200);
   r.post("/invite/peek", deps.rateLimit, async (req, res) => {
@@ -278,6 +301,48 @@ export function createAuthRouter(deps: AuthRouterDeps) {
     const { data } = await c.auth.mfa.listFactors();
     await syncCookies(c, res);
     res.json({ factors: (data?.totp ?? []).map((f) => ({ id: f.id, status: f.status })) });
+  });
+
+  // ---- change password (signed in) -------------------------------------------------------------------
+  // The current password is checked first, so a stolen browser session alone cannot lock the owner out. Every other
+  // signed-in device is signed out afterwards; this one stays signed in.
+  // Wrong current-password guesses are also counted per person (a thief with a stolen session can switch IP addresses).
+  const pwFails = new Map<string, { n: number; until: number }>();
+  r.post("/password", deps.rateLimit, authenticate, async (req, res) => {
+    const f = pwFails.get(req.auth!.userId);
+    if (f && f.until > Date.now() && f.n >= 5) return res.status(429).json({ message: "Too many wrong passwords. Try again in a few minutes" });
+    const body = z.object({ currentPassword: z.string().min(1).max(128), newPassword: passwordSchema }).safeParse(req.body);
+    if (!body.success) return res.status(400).json({ message: "The new password must be at least 12 characters and include an uppercase letter, a lowercase letter, a number and a symbol" });
+    if (body.data.newPassword === body.data.currentPassword) return res.status(400).json({ message: "Choose a password you have not used here before" });
+    const email = req.auth!.email;
+    if (!email) return res.status(400).json({ message: "This account has no email address to verify against" });
+    const check = await anon().auth.signInWithPassword({ email, password: body.data.currentPassword });
+    if (check.error || !check.data.session) {
+      const cur = pwFails.get(req.auth!.userId);
+      pwFails.set(req.auth!.userId, { n: cur && cur.until > Date.now() ? cur.n + 1 : 1, until: Date.now() + 15 * 60_000 });
+      if (pwFails.size > 5000) pwFails.forEach((v, k) => { if (v.until < Date.now()) pwFails.delete(k); });
+      log("warn", "password change: current password rejected", { ip: req.ip, userId: req.auth!.userId });
+      return res.status(403).json({ message: "Your current password is not correct", code: "wrong_password" });
+    }
+    pwFails.delete(req.auth!.userId);
+    // the check opened a throwaway session of its own: close it so it does not linger
+    await admin().auth.admin.signOut(check.data.session.access_token, "local").catch(() => {});
+    const c = await userClient(req);
+    const upd = await c.auth.updateUser({ password: body.data.newPassword });
+    if (upd.error) {
+      log("warn", "password change failed", { status: upd.error.status });
+      const code = (upd.error as { code?: string }).code ?? "";
+      if (code === "same_password") return res.status(400).json({ message: "Choose a password you have not used here before" });
+      if (/aal2|reauth/i.test(code)) return res.status(403).json({ message: "Confirm with your authenticator app first, then try again", code: "mfa_required" });
+      const weak = upd.error.status === 422 || code === "weak_password";
+      return res.status(weak ? 400 : 502).json({ message: weak ? "That password was not accepted. Try a longer or less common one" : "The password could not be changed. Try again in a moment" });
+    }
+    const others = await c.auth.signOut({ scope: "others" });
+    if (others.error) log("warn", "password change: other sessions were not signed out", { status: others.error.status });
+    await syncCookies(c, res);
+    try { await withTenant({ userId: req.auth!.userId, accountId: req.tenant!.accountId }, (tx) => tx.execute(sql`select app.write_audit('auth.password_change', 'profile', ${req.auth!.userId}::uuid, '{}'::jsonb)`)); }
+    catch (e) { log("warn", "password change: audit entry not written", { error: (e as Error).message }); }
+    res.json({ ok: true, otherSessionsEnded: !others.error });
   });
 
   // JSON errors only: never an HTML page or stack trace

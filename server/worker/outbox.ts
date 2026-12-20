@@ -103,8 +103,11 @@ async function prepareEmail(tx: Tx, accountId: string, p: z.infer<typeof emailPa
   const fromAddress = typeof gm.config?.email === "string" ? gm.config.email : "";
   if (!/^[^@\s<>"]+@[^@\s<>"]+$/.test(fromAddress)) throw new Reconnect("sender address unknown", gm.id);
   const job = cand.job_id ? ((await tx.execute(sql`select title from app.jobs where id = ${cand.job_id}::uuid and account_id = ${accountId}::uuid`)).rows[0] as { title: string } | undefined) : undefined;
-  const company = ((await tx.execute(sql`select name from app.accounts where id = ${accountId}::uuid`)).rows[0] as { name: string } | undefined)?.name ?? "";
-  const senderName = ((await tx.execute(sql`select app.worker_person_name(${p.senderUserId}::uuid) as n`)).rows[0] as { n: string | null }).n ?? "";
+  const acct = (await tx.execute(sql`select name, email_sign_off from app.accounts where id = ${accountId}::uuid`)).rows[0] as { name: string; email_sign_off: string | null } | undefined;
+  const company = acct?.name ?? "";
+  // the workspace may sign its emails as itself (for example "The Acme hiring team"); otherwise the person who sends them
+  const personName = ((await tx.execute(sql`select app.worker_person_name(${p.senderUserId}::uuid) as n`)).rows[0] as { n: string | null }).n ?? "";
+  const senderName = (typeof acct?.email_sign_off === "string" ? acct.email_sign_off.replace(/[\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]+/g, " ").trim().slice(0, 80) : "") || personName;
   const tpl = (await tx.execute(sql`select subject, body from app.email_templates where account_id = ${accountId}::uuid and key = ${p.template}::text`)).rows[0] as { subject: string; body: string } | undefined;
   let interviewTime = "", meetingLink = "";
   if (p.interviewId) {

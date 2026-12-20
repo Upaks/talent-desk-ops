@@ -13,6 +13,9 @@ const templateSchema = z.object({
   subject: z.string().trim().min(1).max(300).refine((s) => !/[\r\n]/.test(s), "No line breaks in the subject"),
   body: z.string().trim().min(1).max(20_000),
 }).strict();
+const signOffSchema = z.object({
+  name: z.string().trim().max(80).regex(/^[^\u0000-\u001f\u007f<>"\\\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]*$/, "No line breaks or the characters < > \" \\").nullish().transform((v) => (v ? v : null)),
+}).strict();
 const wordsIn = (s: string) => Array.from(s.matchAll(/\{\{\s*([A-Za-z]+)\s*\}\}/g), (m) => m[1]);
 
 /** Workspace wording of the emails. Reading and editing: admin, ceo, coo (also enforced by the database). */
@@ -22,9 +25,21 @@ export function createEmailTemplatesRouter(d: MessagingDeps) {
 
   r.get("/", h(async (req, res) => {
     const ctx = ctxOf(req);
-    const rows = await withTenant(ctx, async (tx) => (await tx.execute(sql`select key, subject, body from app.email_templates where account_id = ${ctx.accountId}::uuid`)).rows as { key: string; subject: string; body: string }[]);
+    const { rows, acct } = await withTenant(ctx, async (tx) => ({
+      rows: (await tx.execute(sql`select key, subject, body from app.email_templates where account_id = ${ctx.accountId}::uuid`)).rows as { key: string; subject: string; body: string }[],
+      acct: (await tx.execute(sql`select name, email_sign_off from app.accounts where id = ${ctx.accountId}::uuid`)).rows[0] as { name: string; email_sign_off: string | null } | undefined,
+    }));
     const mine = new Map(rows.map((x) => [x.key, x]));
-    res.json({ variables: TEMPLATE_VARS, items: TEMPLATE_KEYS.map((k) => ({ key: k, ...(mine.get(k) ?? DEFAULT_TEMPLATES[k]), isCustom: mine.has(k) })) });
+    res.json({ variables: TEMPLATE_VARS, companyName: acct?.name ?? "", signOff: acct?.email_sign_off ?? null, items: TEMPLATE_KEYS.map((k) => ({ key: k, ...(mine.get(k) ?? DEFAULT_TEMPLATES[k]), isCustom: mine.has(k) })) });
+  }));
+
+  // Who the emails are signed by. Empty = the person who sends each email (the standard).
+  r.put("/sign-off", h(async (req, res) => {
+    const body = signOffSchema.safeParse(req.body);
+    if (!body.success) return badRequest(res, body.error);
+    const ctx = ctxOf(req);
+    await withTenant(ctx, (tx) => tx.execute(sql`select app.set_email_sign_off(${body.data.name}::text)`)); // the function checks the role and writes the audit entry
+    res.json({ signOff: body.data.name });
   }));
 
   r.put("/:key", h(async (req, res) => {
