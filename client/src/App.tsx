@@ -99,11 +99,10 @@ function Router() {
         roles={[UserRoles.PROJECT_MANAGER, UserRoles.COO, UserRoles.CEO, UserRoles.DIRECTOR, UserRoles.ADMIN]}
       />
       
-      {/* System Settings for COO, CEO, Director and Admin only */}
+      {/* Settings: personal sections for everyone; workspace sections inside the page stay with Admin, CEO and COO */}
       <ProtectedRoute 
         path="/settings" 
         component={Settings}
-        roles={[UserRoles.COO, UserRoles.CEO, UserRoles.ADMIN]}
       />
       
       {/* Integrations page - accessible to all authenticated users */}

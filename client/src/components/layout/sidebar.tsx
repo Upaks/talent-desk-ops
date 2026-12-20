@@ -44,8 +44,8 @@ const toolItems: NavItem[] = [
 const execItems: NavItem[] = [
   { title: "Final approvals", icon: <CheckCircle className={ic} />, href: "/reviews", roles: [UserRoles.COO, UserRoles.CEO, UserRoles.DIRECTOR, UserRoles.ADMIN] },
 ];
-const adminItems: NavItem[] = [
-  { title: "System settings", icon: <Settings className={ic} />, href: "/settings", roles: [UserRoles.COO, UserRoles.CEO, UserRoles.ADMIN] },
+const accountItems: NavItem[] = [
+  { title: "Settings", icon: <Settings className={ic} />, href: "/settings", roles: EVERYONE },
 ];
 
 const ROLE_LABEL: Record<string, string> = {
@@ -131,7 +131,7 @@ export default function Sidebar({ mobileMenuOpen, onCloseMobileMenu }: SidebarPr
           {group(allowed(workItems))}
           {group(allowed(toolItems), "Insight and automation")}
           {group(allowed(execItems), "Executive")}
-          {group(allowed(adminItems), "Admin")}
+          {group(allowed(accountItems), "Account")}
         </nav>
 
         <div className="border-t border-[var(--lp-line)] px-4 py-4">
