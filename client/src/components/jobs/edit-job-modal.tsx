@@ -5,7 +5,6 @@ import { Loader2 } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Switch } from "@/components/ui/switch";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Job } from "@/types";
@@ -34,7 +33,6 @@ export default function EditJobModal({ open, onOpenChange, job, onSuccess }: Edi
   const [skills, setSkills] = useState("");
   const [teamContext, setTeamContext] = useState("");
   const [description, setDescription] = useState("");
-  const [expressReview, setExpressReview] = useState(false);
   const [status, setStatus] = useState("draft");
   const [preview, setPreview] = useState(false);
   const [titleError, setTitleError] = useState(false);
@@ -50,7 +48,6 @@ export default function EditJobModal({ open, onOpenChange, job, onSuccess }: Edi
       setSkills((job.skills ?? []).join(", "));
       setTeamContext(job.teamContext || "");
       setDescription(job.description || "");
-      setExpressReview(job.expressReview || false);
       setStatus(job.status || "draft");
       setFormTemplateId(job.formTemplateId || "");
       setPreview(false);
@@ -94,11 +91,7 @@ export default function EditJobModal({ open, onOpenChange, job, onSuccess }: Edi
       titleRef.current?.focus();
       return;
     }
-    if (locked) {
-      // on a live job only the non-public setting may be changed by this role
-      updateJobMutation.mutate({ expressReview });
-      return;
-    }
+    if (locked) { onOpenChange(false); return; } // on a live job this role can only read
     updateJobMutation.mutate({
       title: jobTitle,
       employmentType: roleType,
@@ -107,7 +100,6 @@ export default function EditJobModal({ open, onOpenChange, job, onSuccess }: Edi
       skills: skills.split(/[,\n]/).map((x) => x.trim().slice(0, 100)).filter(Boolean).slice(0, 100),
       teamContext: teamContext || null,
       description: description || null,
-      expressReview: expressReview,
       formTemplateId: formTemplateId || null,
       status: status,
     });
@@ -196,21 +188,13 @@ export default function EditJobModal({ open, onOpenChange, job, onSuccess }: Edi
               )}
               {locked ? <p className={hintCls}>{lockNote}</p> : <p className={hintCls}>Markdown is supported: # for headings, - for bullet points, **bold**.</p>}
             </div>
-
-            <div className="flex items-start gap-4 rounded-[3px] border border-[var(--lp-line)] bg-[var(--lp-card)] p-4">
-              <div className="min-w-0 flex-1">
-                <label htmlFor={`${uid}-express`} className="block text-[14px] font-medium text-[var(--lp-ink)]">Express review</label>
-                <p className={`${hintCls} !mt-1`}>Send the assessment to candidates straight away, instead of waiting the usual 3 hours.</p>
-              </div>
-              <Switch id={`${uid}-express`} checked={expressReview} onCheckedChange={setExpressReview} disabled={busy} className="mt-0.5 data-[state=checked]:bg-[var(--lp-green)]" />
-            </div>
           </div>
 
           <div className={footerCls}>
-            <button type="button" className={btnQuiet} onClick={() => onOpenChange(false)} disabled={busy}>Cancel</button>
-            <button type="submit" className={btnPrimary} disabled={busy}>
+            <button type="button" className={btnQuiet} onClick={() => onOpenChange(false)} disabled={busy}>{locked ? "Close" : "Cancel"}</button>
+            {!locked && <button type="submit" className={btnPrimary} disabled={busy}>
               {busy ? (<><Loader2 aria-hidden className="h-4 w-4 animate-spin" />Saving…</>) : "Save changes"}
-            </button>
+            </button>}
           </div>
         </form>
       </DialogContent>

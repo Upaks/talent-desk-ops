@@ -129,14 +129,15 @@ const liveDirect = used.filter((j) => j.formTemplateId === templateId && j.statu
     });
     return map;
   }, [fields]);
+  const basics = missingBasics(fields);
   const formErrors = {
+    basics: fields.length > 0 && basics.length > 0 ? `Add ${basics.join(" and ")}: applicants can't apply without a name and an email address.` : null,
     name: !name.trim() ? "Give the form a name." : null,
     questions: questionCount(fields) === 0 ? "Add at least one question." : null,
     redirect: validRedirect(settings.redirectUrl) ? null : "Use a full link that starts with https://",
     limit: settings.submissionLimit != null && (!Number.isInteger(settings.submissionLimit) || settings.submissionLimit < 1 || settings.submissionLimit > 1_000_000) ? "Use a whole number from 1 to 1,000,000." : null,
   };
-  const blocked = locked ? !!formErrors.name : !!(formErrors.name || formErrors.questions || formErrors.redirect || formErrors.limit || problems.size);
-  const basics = missingBasics(fields);
+  const blocked = locked ? !!formErrors.name : !!(formErrors.name || formErrors.questions || formErrors.basics || formErrors.redirect || formErrors.limit || problems.size);
 
   /* ---------- editing ---------- */
   const edit = (fn: (f: FormField[]) => FormField[]) => setFields((f) => fn(f));
@@ -216,7 +217,7 @@ const liveDirect = used.filter((j) => j.formTemplateId === templateId && j.statu
       const first = fields.find((f) => problems.has(f.id));
       if (first) { select(first.id); requestAnimationFrame(() => document.querySelector(`[data-qid="${first.id}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" })); }
       else if (formErrors.redirect || formErrors.limit) { setSelectedId(null); setPanel("form"); }
-      toast({ title: "Fix these before saving", description: formErrors.name ?? formErrors.questions ?? formErrors.redirect ?? formErrors.limit ?? `${problems.size} ${problems.size === 1 ? "question needs" : "questions need"} attention.`, variant: "destructive" });
+      toast({ title: "Fix these before saving", description: formErrors.name ?? formErrors.questions ?? formErrors.basics ?? formErrors.redirect ?? formErrors.limit ?? `${problems.size} ${problems.size === 1 ? "question needs" : "questions need"} attention.`, variant: "destructive" });
       return;
     }
     save.mutate(cur);
@@ -310,7 +311,7 @@ const liveDirect = used.filter((j) => j.formTemplateId === templateId && j.statu
           <FormSheet settings={settings} className="!min-h-full">
             {basics.length > 0 && fields.length > 0 && !locked && (
               <div role="note" className="-mx-1 mb-6 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-[4px] bg-[#fbf0d6] px-4 py-3 text-[13px] leading-relaxed text-[#6b4a0f]">
-                <span className="min-w-0 flex-1">Applicants cannot submit without a name and an email address. This form has no {basics.join(" and no ")}.</span>
+                <span className="min-w-0 flex-1">Applicants cannot submit without a name and an email address, so this form can't be saved yet. It has no {basics.join(" and no ")}.</span>
                 <span className="flex gap-2">
                   {basics.includes("a name question") && <button type="button" onClick={() => addBasic("name")} className="lp-focus rounded-[3px] border border-[#b7791f] px-2.5 py-1 font-medium hover:bg-[rgba(183,121,31,0.12)]">Add name</button>}
                   {basics.includes("an email question") && <button type="button" onClick={() => addBasic("email")} className="lp-focus rounded-[3px] border border-[#b7791f] px-2.5 py-1 font-medium hover:bg-[rgba(183,121,31,0.12)]">Add email</button>}

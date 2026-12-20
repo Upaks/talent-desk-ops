@@ -5,7 +5,7 @@ import { z } from "zod";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
-import { Redirect } from "wouter";
+import { Link, Redirect } from "wouter";
 import { Loader2, Eye, EyeOff } from "lucide-react";
 import { useState, useCallback } from "react";
 import { Turnstile } from "@/components/ui/turnstile";
@@ -132,6 +132,7 @@ export default function AuthPage() {
       {!isRegister ? (
         <div key="login">
           <AuthHeading title="Sign in">Welcome back. Pick up your hiring where you left it.</AuthHeading>
+          {new URLSearchParams(window.location.search).get("reset") === "1" && <p role="status" className="-mt-4 mb-6 text-[14px] text-[var(--lp-green)]">Your password is changed. Sign in with the new one.</p>}
           <Form {...loginForm}>
             <form onSubmit={loginForm.handleSubmit(onLoginSubmit)} className="space-y-5" key="login-form" noValidate>
               <FormField control={loginForm.control} name="email" render={({ field }) => (
@@ -156,6 +157,7 @@ export default function AuthPage() {
                   <FormMessage className={msg} />
                 </FormItem>
               )} />
+              <p className="-mt-2 text-right text-[13px]"><Link href="/auth/forgot" className={authUi.link}>Forgot your password?</Link></p>
               <div className="min-h-[65px]">
                 <Turnstile key={"l" + capNonce} onVerify={handleLoginCaptchaVerify} onError={handleCaptchaError} onExpire={handleCaptchaExpire} theme="light" />
               </div>

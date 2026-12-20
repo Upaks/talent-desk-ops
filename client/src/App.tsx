@@ -9,6 +9,8 @@ import { ProtectedRoute } from "@/lib/protected-route";
 import NotFound from "@/pages/not-found";
 import AuthPage from "@/pages/auth-page";
 import AuthCompletePage from "@/pages/auth-complete";
+import AuthForgotPage from "@/pages/auth-forgot";
+import AuthResetPage from "@/pages/auth-reset";
 import LandingPage from "@/pages/landing";
 import Dashboard from "@/pages/dashboard";
 import Jobs from "@/pages/jobs";
@@ -136,6 +138,8 @@ function Router() {
       {/* Public routes - no authentication required */}
       <Route path="/auth" component={AuthPage} />
       <Route path="/auth/complete" component={AuthCompletePage} />
+      <Route path="/auth/forgot" component={AuthForgotPage} />
+      <Route path="/auth/reset" component={AuthResetPage} />
       <Route path="/apply/:jobId" component={ApplyPage} />
       <Route path="/accept-offer/:token" component={AcceptOfferPage} />
       <Route path="/invite/:token" component={AcceptInvitePage} />

@@ -9,8 +9,8 @@ const box = { borderColor: "var(--f-line)", borderRadius: "var(--f-radius)" } as
 
 export type Answer = string | number | boolean | string[] | undefined;
 
-function QuestionInput({ id, field, value, onChange, disabled, invalid }: {
-  id: string; field: FormField; value: Answer; onChange: (v: Answer) => void; disabled?: boolean; invalid?: boolean;
+function QuestionInput({ id, field, value, onChange, disabled, invalid, onFile }: {
+  id: string; field: FormField; value: Answer; onChange: (v: Answer) => void; disabled?: boolean; invalid?: boolean; onFile?: (f: File | undefined) => boolean | void;
 }) {
   const f = field;
   const style = { ...box, ...(invalid ? { borderColor: "#c8442b" } : {}) };
@@ -100,7 +100,7 @@ function QuestionInput({ id, field, value, onChange, disabled, invalid }: {
         <label className="relative flex cursor-pointer items-center gap-3 border border-dashed px-4 py-5 text-[14px] text-[var(--f-muted)]" style={style}>
           <FileUp aria-hidden className="h-5 w-5 shrink-0" style={{ color: "var(--f-accent)" }} />
           <span className="min-w-0 flex-1 truncate">{typeof value === "string" && value ? value : "Choose a PDF (up to 5 MB)"}</span>
-          <input {...common} type="file" accept=".pdf,application/pdf" className="sr-only" onChange={(e) => onChange(e.target.files?.[0]?.name)} />
+          <input {...common} type="file" accept=".pdf,application/pdf" className="sr-only" onChange={(e) => { const file = e.target.files?.[0]; if (onFile?.(file) === false) { e.target.value = ""; onChange(undefined); return; } onChange(file?.name); }} />
         </label>
       );
     default:
@@ -109,8 +109,8 @@ function QuestionInput({ id, field, value, onChange, disabled, invalid }: {
 }
 
 /** One question: its label, help line and the input, wired together for screen readers. */
-export function Question({ field, value, onChange, disabled, invalid, error }: {
-  field: FormField; value: Answer; onChange: (v: Answer) => void; disabled?: boolean; invalid?: boolean; error?: string;
+export function Question({ field, value, onChange, disabled, invalid, error, onFile }: {
+  field: FormField; value: Answer; onChange: (v: Answer) => void; disabled?: boolean; invalid?: boolean; error?: string; onFile?: (f: File | undefined) => boolean | void;
 }) {
   const id = useId();
   return (
@@ -120,7 +120,7 @@ export function Question({ field, value, onChange, disabled, invalid, error }: {
         {field.required && <span className="sr-only"> (required)</span>}
       </label>
       {field.description && <p id={`${id}-d`} className="mt-0.5 text-[13px] leading-relaxed text-[var(--f-muted)]">{field.description}</p>}
-      <div className="mt-2"><QuestionInput id={id} field={field} value={value} onChange={onChange} disabled={disabled} invalid={invalid} /></div>
+      <div className="mt-2"><QuestionInput id={id} field={field} value={value} onChange={onChange} disabled={disabled} invalid={invalid} onFile={onFile} /></div>
       {error && <p role="alert" className="mt-1.5 text-[13px]" style={{ color: "#c8442b" }}>{error}</p>}
     </div>
   );

@@ -49,9 +49,10 @@ export function FormSheet({ settings, children, className = "", framed = true }:
 }
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-function problem(f: FormField, v: Answer): string | null {
-  const empty = v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
-  if (empty) return f.required && f.type !== "file" ? "This question needs an answer." : null;
+export function problem(f: FormField, v: Answer): string | null {
+  const unticked = v === false && (f.type === "checkbox" || f.type === "multiselect") && !(f.options?.length); // a single yes/no box
+  const empty = v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0) || unticked;
+  if (empty) return f.required && f.type !== "file" ? (unticked ? "Please tick this box to continue." : "This question needs an answer.") : null;
   if (f.type === "email" && !EMAIL.test(String(v))) return "Enter an email address like name@example.com.";
   if (f.type === "url" && !String(v).startsWith("https://")) return "The link must start with https://";
   if (f.type === "text" || f.type === "textarea") {

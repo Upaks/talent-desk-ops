@@ -24,7 +24,6 @@ export interface Job {
   teamContext: string | null;
   status: JobStatus;
   hipeopleLink: string | null;
-  expressReview: boolean;
   submittedBy: string | null;
   formTemplateId: string | null;
   postedAt: string | null;

@@ -6,13 +6,14 @@ import { requireRole } from "../auth2/authenticate";
 import { rankOf } from "../auth2/types";
 import { audit, badRequest, ctxOf, h, notFound, uuidSchema } from "./http";
 import { createJobSchema, updateJobSchema } from "./schemas";
+import { aiFailure } from "../ai/resume-ai";
 import { JOB_STATUSES } from "../../shared/app-constants";
 
 export interface JobsDeps {
   authenticate: RequestHandler;
   requireTenant: RequestHandler;
-  /** Optional AI helper: returns a draft description (and maybe a better title). Failures fall back to a plain template. */
-  describe?: (j: { title: string; skills?: string; teamContext?: string; department?: string }) => Promise<{ description: string; suggestedTitle?: string }>;
+  /** Optional AI helper: returns a draft description (and maybe a better title), or null when AI is not available. Failures fall back to a plain template. */
+  describe?: (ctx: { userId: string; accountId: string }, j: { title: string; skills?: string; teamContext?: string; department?: string; employmentType?: string | null }) => Promise<{ description: string; suggestedTitle?: string } | null>;
 }
 
 // who may do what (the database enforces the publish/close rule and deletes as well)
@@ -42,11 +43,14 @@ export function createJobsRouter(d: JobsDeps) {
     const { generateDescription, ...v } = body.data;
     let description = v.description ?? null;
     let suggestedTitle: string | null = null;
+    let draftedBy: "ai" | "basic" | undefined;
+    let aiHint: string | undefined;
     if (!description && generateDescription) {
       try {
-        const g = await d.describe?.({ title: v.title, skills: v.skills?.join(", "), teamContext: v.teamContext ?? undefined, department: v.department ?? undefined });
-        if (g) { description = g.description; suggestedTitle = g.suggestedTitle ?? null; }
-      } catch { /* fall through to the plain template */ }
+        const g = await d.describe?.(ctx, { title: v.title, skills: v.skills?.join(", "), teamContext: v.teamContext ?? undefined, department: v.department ?? undefined, employmentType: v.employmentType ?? null });
+        if (g) { description = g.description; suggestedTitle = g.suggestedTitle ?? null; draftedBy = "ai"; }
+      } catch (e) { const f = aiFailure(e); console.error("job description draft failed:", f.log); aiHint = f.hint; /* fall through to the plain template */ }
+      draftedBy ??= "basic";
       description ??= `# ${v.title}\n\nWe are looking for a talented ${v.title} to join our team.`;
     }
     const job = await withTenant(ctx, async (tx) => {
@@ -54,13 +58,13 @@ export function createJobsRouter(d: JobsDeps) {
         accountId: ctx.accountId, jobNumber: 0, // job_number is assigned by a database trigger
         title: v.title, description, suggestedTitle, employmentType: v.employmentType ?? null, department: v.department ?? null,
         urgency: v.urgency ?? null, skills: v.skills ?? [], teamContext: v.teamContext ?? null, status: v.status,
-        hipeopleLink: v.hipeopleLink ?? null, expressReview: v.expressReview ?? false, formTemplateId: v.formTemplateId ?? null,
+        hipeopleLink: v.hipeopleLink ?? null, formTemplateId: v.formTemplateId ?? null,
         submittedBy: ctx.userId,
       }).returning();
       await audit(tx, "job.create", "job", row.id, { title: row.title });
       return row;
     });
-    res.status(201).json(job);
+    res.status(201).json(draftedBy ? { ...job, draftedBy, ...(aiHint ? { aiHint } : {}) } : job);
   }));
 
   r.get("/:id", h(async (req, res) => {
@@ -77,11 +81,17 @@ export function createJobsRouter(d: JobsDeps) {
     const body = updateJobSchema.safeParse(req.body);
     if (!id.success) return notFound(res);
     if (!body.success) return badRequest(res, body.error);
-    if (!Object.keys(body.data).length) return res.status(400).json({ message: "Nothing to update" });
+    const { expressReview: _unused, ...patch } = body.data; // Express review was removed: an older open page may still send it
     const ctx = ctxOf(req);
+    if (!Object.keys(patch).length) {
+      if (_unused === undefined) return res.status(400).json({ message: "Nothing to update" });
+      // an older open page that only sent the removed setting: nothing to change, nothing wrong
+      const [same] = await withTenant(ctx, (tx) => tx.select().from(jobs).where(and(eq(jobs.id, id.data), eq(jobs.accountId, ctx.accountId))));
+      return same ? res.json(same) : notFound(res);
+    }
     const job = await withTenant(ctx, async (tx) => {
-      const [row] = await tx.update(jobs).set(body.data).where(and(eq(jobs.id, id.data), eq(jobs.accountId, ctx.accountId))).returning();
-      if (row) await audit(tx, "job.update", "job", row.id, { fields: Object.keys(body.data) });
+      const [row] = await tx.update(jobs).set(patch).where(and(eq(jobs.id, id.data), eq(jobs.accountId, ctx.accountId))).returning();
+      if (row) await audit(tx, "job.update", "job", row.id, { fields: Object.keys(patch) });
       return row;
     });
     if (!job) return notFound(res);

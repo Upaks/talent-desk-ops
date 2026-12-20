@@ -21,7 +21,6 @@ export const jobContract = z.object({
   skills: z.array(z.string()).nullish(),
   teamContext: z.string().nullish(),
   hipeopleLink: z.string().nullish(),
-  expressReview: z.boolean().nullish(),
   submittedBy: z.string().nullish(),
   formTemplateId: z.string().nullish(),
   postedAt: z.string().nullish(),

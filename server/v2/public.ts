@@ -74,7 +74,9 @@ export function checkAnswers(fields: FormField[], answers: Answers): { ok: true;
     if (f.type === "section" || f.type === "pagebreak" || f.type === "file") continue;
     if (!visible(f, answers)) continue;
     const v = answers[f.id];
-    const empty = v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
+    // an unticked single yes/no checkbox counts as no answer: a required one must be ticked
+    const unticked = v === false && (f.type === "checkbox" || f.type === "multiselect") && !(f.options?.length);
+    const empty = v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0) || unticked;
     if (empty) { if (f.required) return { ok: false }; continue; }
     if (!validValue(f, v)) return { ok: false };
     clean[f.id] = v;
@@ -133,6 +135,8 @@ export function createPublicRouter(d: PublicDeps) {
     if (!(await d.verifyCaptcha(body.data.captchaToken, req.ip))) return res.status(400).json({ message: "CAPTCHA verification failed" });
     const j = await loadPublicJob(id.data);
     if (!j || !formOpen(j)) return notFound(res);
+    // a required résumé question needs an uploaded file or a link
+    if (j.form_fields.some((f) => f.type === "file" && f.required && visible(f, body.data.answers)) && !body.data.resumePath && !body.data.resumeLink) return res.status(400).json({ message: "Please attach your résumé" });
     const answers = checkAnswers(j.form_fields, body.data.answers);
     if (!answers.ok) return res.status(400).json({ message: "Please complete all required fields" });
     if (JSON.stringify(answers.clean).length > 50_000) return res.status(400).json({ message: "Answers are too long" });

@@ -7,7 +7,7 @@ import type { Keyring } from "../secrets/keyring";
 import { readSecrets } from "../secrets/store";
 import { assertSafeHttpsUrl, safeHttpsAgent } from "../security/url-guard";
 import { requireRole } from "../auth2/authenticate";
-import { DEFAULT_MODEL, modelOk, parseResumeText, scoreMatch, type AiClient } from "../ai/resume-ai";
+import { DEFAULT_MODEL, aiFailure, modelOk, parseResumeText, scoreMatch, type AiClient } from "../ai/resume-ai";
 import type { FileStore } from "./resume-store";
 import { audit, ctxOf, h, notFound, uuidSchema } from "./http";
 
@@ -20,6 +20,16 @@ export interface AiDeps {
   userBudget?: number;
 }
 
+/** The workspace's OpenRouter key and model, or null when AI is not connected. */
+export async function workspaceAiKey(keyring: Keyring, accountId: string) {
+  return withWorker(accountId, async (tx) => {
+    const row = (await tx.execute(sql`select id, config from app.integrations where account_id = ${accountId}::uuid and provider = 'openrouter' and user_id is null and is_enabled and status = 'connected'`)).rows[0] as { id: string; config: any } | undefined;
+    if (!row) return null;
+    const apiKey = (await readSecrets(tx, keyring, row.id))?.apiKey;
+    return apiKey ? { apiKey, model: modelOk(row.config?.model) ? row.config.model : DEFAULT_MODEL } : null;
+  });
+}
+
 const CAN_EDIT = requireRole(5);
 const MAX_PDF = 10 * 1024 * 1024;
 
@@ -30,14 +40,7 @@ export function createAiRouter(d: AiDeps) {
   const budget = d.hourlyBudget ?? 200, userBudget = d.userBudget ?? 30;
 
   /** The workspace's own OpenRouter key. Recruiters use it without ever seeing it. */
-  async function aiKey(accountId: string) {
-    return withWorker(accountId, async (tx) => {
-      const row = (await tx.execute(sql`select id, config from app.integrations where account_id = ${accountId}::uuid and provider = 'openrouter' and user_id is null and is_enabled and status = 'connected'`)).rows[0] as { id: string; config: any } | undefined;
-      if (!row) return null;
-      const apiKey = (await readSecrets(tx, d.keyring, row.id))?.apiKey;
-      return apiKey ? { apiKey, model: modelOk(row.config?.model) ? row.config.model : DEFAULT_MODEL } : null;
-    });
-  }
+  const aiKey = (accountId: string) => workspaceAiKey(d.keyring, accountId);
   /** Reserve one AI call before making it (failed calls cost money too). Counted by the database, so recruiters and parallel requests cannot slip past. */
   const reserve = (ctx: { userId: string; accountId: string }) =>
     withTenant(ctx, async (tx) => ((await tx.execute(sql`select app.ai_reserve(${budget}::int, ${userBudget}::int) as ok`)).rows[0] as { ok: boolean }).ok);
@@ -73,7 +76,7 @@ export function createAiRouter(d: AiDeps) {
     if (!(await reserve(ctx))) return res.status(429).json({ message: LIMIT_MSG });
     let parsed;
     try { parsed = await parseResumeText(d.ai, key.apiKey, key.model, text); } // AI call: no database transaction open
-    catch (e) { console.error("resume parsing failed:", (e as { name?: string })?.name ?? "error"); return res.status(502).json({ message: "The AI service could not read this résumé. Try again later." }); }
+    catch (e) { const f = aiFailure(e); console.error("resume parsing failed:", f.log); return res.status(502).json({ message: `Could not read this résumé. ${f.hint}` }); }
     await withTenant(ctx, async (tx) => {
       // facts the recruiter or candidate typed are never replaced: only empty fields are filled
       await tx.execute(sql`update app.candidates set
@@ -105,7 +108,7 @@ export function createAiRouter(d: AiDeps) {
     let m;
     try { m = await scoreMatch(d.ai, key.apiKey, key.model, { name: data.c.name, skills: data.c.skills, experienceYears: data.c.experienceYears, summary },
       { title: data.j.title, skills: data.j.skills, employmentType: data.j.employmentType, department: data.j.department, description: data.j.description }); }
-    catch (e) { console.error("match scoring failed:", (e as { name?: string })?.name ?? "error"); return res.status(502).json({ message: "The AI service could not score this candidate. Try again later." }); }
+    catch (e) { const f = aiFailure(e); console.error("match scoring failed:", f.log); return res.status(502).json({ message: `Could not score this candidate. ${f.hint}` }); }
     await withTenant(ctx, async (tx) => {
       await tx.execute(sql`update app.candidates set match_score = ${m.score}::smallint,
           parsed_resume = coalesce(parsed_resume, '{}'::jsonb) || ${JSON.stringify({ match: { ...m, at: new Date().toISOString() } })}::jsonb

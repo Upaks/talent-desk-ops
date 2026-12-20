@@ -149,7 +149,6 @@ export default function JobViewModal({ open, onOpenChange, job, onClose, onEdit,
                   <Detail label="Department">{job.department || "—"}</Detail>
                   <Detail label="Role type">{job.employmentType || "—"}</Detail>
                   <Detail label="Urgency">{job.urgency || "—"}</Detail>
-                  <Detail label="Express review">{job.expressReview ? "On" : "Off"}</Detail>
                   <Detail label="Requested by">{submitter || "—"}</Detail>
                 </dl>
               </Block>

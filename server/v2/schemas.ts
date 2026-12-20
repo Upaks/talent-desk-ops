@@ -73,7 +73,7 @@ const jobFields = {
   skills: z.array(text(100).min(1)).max(100).optional(),
   teamContext: text(5000).nullable().optional(),
   hipeopleLink: httpsUrl().nullable().optional(),
-  expressReview: z.boolean().optional(),
+  expressReview: z.boolean().optional(), // no longer used: accepted and ignored so an older open page does not fail
   formTemplateId: z.string().uuid().nullable().optional(),
 };
 

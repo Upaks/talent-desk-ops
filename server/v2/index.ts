@@ -21,6 +21,10 @@ import { createCalendarRouter, createOAuthCallbackRouter, createPublicBookingRou
 import type { CalendarProviders } from "./calendar-providers";
 import type { Keyring } from "../secrets/keyring";
 import { createAnalyticsRouter } from "./analytics";
+import { workspaceAiKey } from "./ai";
+import { describeJob } from "../ai/resume-ai";
+import { withTenant } from "../tenant/tenant";
+import { sql } from "drizzle-orm";
 import { createActivityRouter } from "./activity";
 import { createSystemRouter, createWorkflowsRouter } from "./workflows";
 import { createEmailTemplatesRouter, createNotificationsRouter } from "./messaging";
@@ -55,7 +59,15 @@ export interface V2Options extends Pick<PublicDeps, "verifyCaptcha"> {
 export function mountV2(app: Express, o: V2Options) {
   const p = o.prefix ?? "/api";
   const common = { authenticate: o.authenticate, requireTenant };
-  app.use(`${p}/jobs`, createJobsRouter({ ...common, describe: o.describe }));
+  // AI job description: uses the workspace's own OpenRouter key. No key, no budget left or any failure = null (the plain template is used)
+  const describe: JobsDeps["describe"] = o.describe ?? (async (ctx, brief) => {
+    const key = await workspaceAiKey(o.keyring, ctx.accountId);
+    if (!key) return null;
+    const ok = await withTenant(ctx, async (tx) => ((await tx.execute(sql`select app.ai_reserve(200::int, 30::int) as ok`)).rows[0] as { ok: boolean }).ok);
+    if (!ok) return null;
+    return describeJob(o.connectors.ai, key.apiKey, key.model, brief);
+  });
+  app.use(`${p}/jobs`, createJobsRouter({ ...common, describe }));
   app.use(`${p}/form-templates`, createFormTemplatesRouter(common));
   app.use(`${p}/public`, createPublicRouter({ verifyCaptcha: o.verifyCaptcha, rateLimit: o.publicRateLimit ?? o.rateLimit, resumeStore: o.resumeStore }));
   app.use(`${p}/candidates`, createCandidatesRouter({ ...common, resumeStore: o.resumeStore, appUrl: o.appUrl }));

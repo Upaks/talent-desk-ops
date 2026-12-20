@@ -150,6 +150,45 @@ export function createAuthRouter(deps: AuthRouterDeps) {
     await sessionResponse(res, data.session, data.user.user_metadata, data.user.app_metadata);
   });
 
+  // ---- forgot password -----------------------------------------------------------------------------
+  // Same shape as registration: the answer never reveals whether the address has an account, and the work happens after
+  // replying. The emailed link proves the mailbox is theirs; POST /reset-password then sets the new password.
+  const resetMails = new Map<string, { n: number; first: number; last: number }>(); // per address: at most 3 an hour, 60 s apart
+  async function sendResetLink(email: string) {
+    const now = Date.now(), t = resetMails.get(email);
+    if (t && (now - t.last < 60_000 || (now - t.first < 3_600_000 && t.n >= 3))) { log("info", "forgot-password: throttled"); return; }
+    resetMails.set(email, { n: t && now - t.first < 3_600_000 ? t.n + 1 : 1, first: t && now - t.first < 3_600_000 ? t.first : now, last: now });
+    if (resetMails.size > 5000) resetMails.forEach((v, k) => { if (now - v.first > 3_600_000) resetMails.delete(k); });
+    const link = await admin().auth.admin.generateLink({ type: "recovery", email });
+    const hashed = link.data?.properties?.hashed_token;
+    // no such address, or one that never confirmed: say nothing (and send nothing)
+    if (link.error || !hashed || !link.data?.user?.email_confirmed_at) { log("info", "forgot-password: no mail sent"); return; }
+    const url = `${cfg.appUrl}/auth/reset?token_hash=${encodeURIComponent(hashed)}&type=recovery`;
+    await deps.mailer.send({ to: email, subject: "Reset your HireOS password", text: `Open this link to choose a new password:\n\n${url}\n\nThe link works once and expires soon. If you asked more than once, use the newest email. If you did not ask for this, ignore this message: your password has not changed.` });
+  }
+  r.post("/forgot-password", deps.rateLimit, async (req, res) => {
+    const body = z.object({ email: emailSchema, captchaToken: z.string().optional() }).safeParse(req.body);
+    if (!body.success) return res.status(400).json({ message: "Enter a valid email address" });
+    if (!(await deps.verifyCaptcha(body.data.captchaToken, req.ip))) return res.status(400).json({ message: "CAPTCHA verification failed" });
+    res.status(202).json({ message: "If an account exists for this address, a reset link has been sent." });
+    setImmediate(() => { sendResetLink(body.data.email).catch((e) => log("error", "forgot-password failed", { error: (e as Error).message })); });
+  });
+
+  r.post("/reset-password", deps.rateLimit, async (req, res) => {
+    const body = z.object({ tokenHash: z.string().regex(/^[A-Za-z0-9_.-]{8,300}$/), password: passwordSchema }).safeParse(req.body);
+    if (!body.success) return res.status(400).json({ message: "Please check the details and try again" });
+    const { data, error } = await anon().auth.verifyOtp({ token_hash: body.data.tokenHash, type: "recovery" });
+    if (error || !data.session || !data.user) return res.status(400).json({ message: "This link is not valid or has expired" });
+    const upd = await admin().auth.admin.updateUserById(data.user.id, { password: body.data.password });
+    if (upd.error) { log("error", "reset-password: password set failed"); return res.status(500).json({ message: "Could not change the password. Request a new link and try again" }); }
+    // everything signed in as this person (including the session this link just opened) ends: they sign in again with the new password
+    let ended = await admin().auth.admin.signOut(data.session.access_token, "global").then((x) => !x.error, () => false);
+    if (!ended) ended = await admin().auth.admin.signOut(data.session.access_token, "global").then((x) => !x.error, () => false); // one retry
+    if (!ended) log("error", "reset-password: other sessions could not be ended", { userId: data.user.id });
+    clearSessionCookies(res, cfg);
+    res.json({ ok: true });
+  });
+
   // ---- login (also used to re-authenticate before sensitive actions) --------------------------------
   r.post("/login", deps.rateLimit, async (req, res) => {
     const body = z.object({ email: emailSchema, password: z.string().min(1).max(128), captchaToken: z.string().optional() }).safeParse(req.body);

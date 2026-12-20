@@ -1,7 +1,6 @@
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Switch } from "@/components/ui/switch";
 import { useId, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
@@ -25,7 +24,6 @@ export default function HiringIntakeForm({ open, onOpenChange }: HiringIntakeFor
   const [urgency, setUrgency] = useState("Normal (Within a month)");
   const [skills, setSkills] = useState("");
   const [teamContext, setTeamContext] = useState("");
-  const [expressReview, setExpressReview] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [generatedJob, setGeneratedJob] = useState<any>(null);
   const [titleError, setTitleError] = useState(false);
@@ -44,10 +42,10 @@ export default function HiringIntakeForm({ open, onOpenChange }: HiringIntakeFor
       // Invalidate jobs query to refresh jobs list
       queryClient.invalidateQueries({ queryKey: ['/api/jobs'] });
 
-      toast({
-        title: "Job description generated",
-        description: "Please review and approve the generated job description.",
-      });
+      const basic = data?.draftedBy === "basic";
+      toast(basic
+        ? { title: "Request saved with a short placeholder", description: `${data?.aiHint ?? "AI isn't connected, so only a basic description was added. Connect OpenRouter in Integrations for a full draft."} A basic description was added instead: you can write it yourself in the next step.` }
+        : { title: "Job description drafted", description: "Please read it through and edit anything that isn't right before it goes any further." });
     },
     onError: (error: Error) => {
       toast({
@@ -72,7 +70,6 @@ export default function HiringIntakeForm({ open, onOpenChange }: HiringIntakeFor
       urgency,
       skills: skills.split(/[,\n]/).map((s) => s.trim().slice(0, 100)).filter(Boolean).slice(0, 100),
       teamContext: teamContext.trim() || null,
-      expressReview,
       ...(formTemplateId ? { formTemplateId } : {}),
       generateDescription: true, // the server drafts the description
       status: "draft",
@@ -84,7 +81,7 @@ export default function HiringIntakeForm({ open, onOpenChange }: HiringIntakeFor
     onOpenChange(false);
     // the request is saved; start the next one from a clean form
     setJobTitle(""); setRoleType("Full-time"); setFormTemplateId(""); setUrgency("Normal (Within a month)");
-    setSkills(""); setTeamContext(""); setExpressReview(false); setTitleError(false);
+    setSkills(""); setTeamContext(""); setTitleError(false);
   };
 
   return (
@@ -155,13 +152,6 @@ export default function HiringIntakeForm({ open, onOpenChange }: HiringIntakeFor
                 />
               </div>
 
-              <div className="flex items-start gap-4 rounded-[3px] border border-[var(--lp-line)] bg-[var(--lp-card)] p-4">
-                <div className="min-w-0 flex-1">
-                  <label htmlFor={`${uid}-express`} className="block text-[14px] font-medium text-[var(--lp-ink)]">Express review</label>
-                  <p className={`${hintCls} !mt-1`}>Send the assessment to candidates straight away, instead of waiting the usual 3 hours.</p>
-                </div>
-                <Switch id={`${uid}-express`} checked={expressReview} onCheckedChange={setExpressReview} disabled={busy} className="mt-0.5 data-[state=checked]:bg-[var(--lp-green)]" />
-              </div>
             </div>
 
             <div className="flex flex-col-reverse gap-2 border-t border-[var(--lp-line)] bg-[var(--lp-paper-2)] px-6 py-4 sm:flex-row sm:items-center sm:justify-end">
