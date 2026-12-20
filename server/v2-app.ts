@@ -3,6 +3,7 @@
 import "dotenv/config";
 import express, { type NextFunction, type Request, type Response } from "express";
 import helmet from "helmet";
+import nodemailer from "nodemailer";
 import { createHmac } from "node:crypto";
 import { createServer } from "node:http";
 import { mountAuthV2 } from "./auth2";
@@ -24,9 +25,8 @@ const dev = process.env.NODE_ENV === "development";
 /** Invitation emails. Supabase sends its own sign-up/reset emails; ours are only invitations. With no SMTP settings the text is printed (development only). */
 function makeMailer() {
   if (process.env.SMTP_HOST) {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const nodemailer = require("nodemailer");
-    const t = nodemailer.createTransport({ host: process.env.SMTP_HOST, port: Number(process.env.SMTP_PORT || 587), secure: process.env.SMTP_SECURE === "true", auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined });
+    // short timeouts, so a wrong host or a blocked port shows up as an error within seconds instead of hanging the request
+    const t = nodemailer.createTransport({ connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 20_000, host: process.env.SMTP_HOST, port: Number(process.env.SMTP_PORT || 587), secure: process.env.SMTP_SECURE === "true", auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined });
     return { send: async (m: { to: string; subject: string; text: string }) => { await t.sendMail({ from: process.env.SMTP_FROM || process.env.SMTP_USER, ...m }); } };
   }
   if (!dev) throw new Error("SMTP_HOST is not set: invitations could not be emailed");

@@ -19,6 +19,7 @@ import { btnOutline, btnPrimary, dialogCls, field, footerCls, hintCls, labelCls 
 import { useActionHost } from "./action-dialogs";
 import CandidateActionsMenu from "./candidate-actions-menu";
 import CandidateEmails from "./candidate-emails";
+import CandidateErase from "./candidate-erase";
 import { Avatar, Match, StagePill } from "./candidate-ui";
 
 const PIPELINE_ALL = statusOptions().filter((s) => !["talent_pool", "offer_sent", "offer_accepted", "rejected"].includes(s.value));
@@ -42,6 +43,7 @@ export default function CandidateDetailDialog({ candidateId, isOpen, onClose }: 
   const { user } = useAuth();
   const canEdit = canEditCandidates(user?.role);
   const canDecide = canDecideCandidates(user?.role);
+  const canErase = ["admin", "ceo", "coo"].includes(user?.role ?? ""); // privacy requests: the database checks this too
   // finishing an interview round is a decision step: directors and above only
   const PIPELINE = canDecide ? PIPELINE_ALL : PIPELINE_ALL.filter((s) => !s.value.endsWith("_completed") || s.value === "assessment_completed");
   const { start, host } = useActionHost();
@@ -238,6 +240,7 @@ export default function CandidateDetailDialog({ candidateId, isOpen, onClose }: 
                       </Block>
                       {c.source && <Block title="Source"><p className="text-[14px] capitalize text-[var(--lp-ink-2)]">{c.source.replace(/[_-]+/g, " ")}</p></Block>}
                       {c.lastInterviewAt && <Block title="Last interview"><p className="text-[14px] text-[var(--lp-ink-2)]">{format(new Date(c.lastInterviewAt), "d MMM yyyy")}</p></Block>}
+                      {canErase && !c.anonymizedAt && <Block title="Privacy"><CandidateErase candidate={{ id: c.id, name: c.name }} onErased={onClose} /></Block>}
                     </aside>
                   </div>
                 </TabsContent>

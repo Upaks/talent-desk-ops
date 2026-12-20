@@ -207,7 +207,7 @@ export function createCandidatesRouter(d: CandidatesDeps) {
     res.json({ ...shape(out.row, rankOf(req.tenant!.role)), emailStatus: out.emailStatus, bookingLink: out.bookingLink });
   }));
 
-  // What was queued, sent or given up for this candidate. Read from the outbox (visible to everyone who can edit candidates);
+  // What was queued, sent or given up for this candidate. Read from the outbox (directors and above see every email; a project manager sees the ones they queued themselves);
   // "sent" means Gmail accepted it. Whether it reaches the inbox is outside our knowledge.
   r.get("/:id/emails", CAN_EDIT, h(async (req, res) => {
     const id = uuidSchema.safeParse(req.params.id);
@@ -244,6 +244,27 @@ export function createCandidatesRouter(d: CandidatesDeps) {
     });
     if (!found) return notFound(res);
     res.status(204).end();
+  }));
+
+  // ---- erase: a candidate asked for their data to be deleted (admin, CEO, COO). Cannot be undone. ----
+  // The database function checks the role again, clears the personal details and writes the audit entry; the résumé file is removed here.
+  r.post("/:id/erase", requireRole(3), h(async (req, res) => {
+    const id = uuidSchema.safeParse(req.params.id);
+    const body = z.object({ confirm: z.literal(true) }).strict().safeParse(req.body);
+    if (!id.success) return notFound(res);
+    if (!body.success) return res.status(400).json({ message: "Please confirm that you want to erase this person" });
+    const ctx = ctxOf(req);
+    const resumePath = await withTenant(ctx, async (tx) => {
+      const [row] = await tx.select({ resumePath: candidates.resumePath, anonymizedAt: candidates.anonymizedAt }).from(candidates).where(and(eq(candidates.id, id.data), eq(candidates.accountId, ctx.accountId)));
+      if (!row) return undefined;
+      if (row.anonymizedAt) return null; // already erased: nothing more to do
+      await tx.execute(sql`select app.erase_candidate(${id.data}::uuid)`);
+      return row.resumePath ?? null;
+    });
+    if (resumePath === undefined) return notFound(res);
+    if (resumePath && resumePath.startsWith(`${ctx.accountId}/`)) await d.resumeStore.remove(resumePath).catch(() => {}); // best effort; the cleanup job catches leftovers
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ erased: true });
   }));
 
   // ---- résumé: recruiter upload and short-lived download link ---------------------------------------

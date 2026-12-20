@@ -56,6 +56,7 @@ export interface Candidate {
   id: string;
   jobId: string | null;
   jobTitle?: string | null;
+  anonymizedAt?: string | null;
   name: string;
   email: string;
   phone?: string | null;
