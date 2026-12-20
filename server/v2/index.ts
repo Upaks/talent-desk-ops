@@ -41,6 +41,8 @@ export interface V2Options extends Pick<PublicDeps, "verifyCaptcha"> {
   connectors: { apis: ExternalApis; slack: SlackSender; ai: AiClient; extractText: (pdf: Buffer) => Promise<string> };
   authenticate: RequestHandler;
   rateLimit: RequestHandler;
+  /** For pages opened from an emailed link (apply, booking, offer). Falls back to rateLimit. */
+  publicRateLimit?: RequestHandler;
   /** Sends invitation emails (the same mailer as sign-up). */
   mailer: TeamMailer;
   describe?: JobsDeps["describe"];
@@ -54,7 +56,7 @@ export function mountV2(app: Express, o: V2Options) {
   const common = { authenticate: o.authenticate, requireTenant };
   app.use(`${p}/jobs`, createJobsRouter({ ...common, describe: o.describe }));
   app.use(`${p}/form-templates`, createFormTemplatesRouter(common));
-  app.use(`${p}/public`, createPublicRouter({ verifyCaptcha: o.verifyCaptcha, rateLimit: o.rateLimit, resumeStore: o.resumeStore }));
+  app.use(`${p}/public`, createPublicRouter({ verifyCaptcha: o.verifyCaptcha, rateLimit: o.publicRateLimit ?? o.rateLimit, resumeStore: o.resumeStore }));
   app.use(`${p}/candidates`, createCandidatesRouter({ ...common, resumeStore: o.resumeStore, appUrl: o.appUrl }));
   app.use(`${p}/comments`, createCommentsRouter(common));
   app.use(`${p}/members`, createMembersRouter(common));
@@ -63,14 +65,14 @@ export function mountV2(app: Express, o: V2Options) {
   const cal: CalendarDeps = { authenticate: o.authenticate, requireTenant, rateLimit: o.rateLimit, verifyCaptcha: o.verifyCaptcha, keyring: o.keyring, providers: o.calendarProviders, appUrl: o.appUrl, stateKey: o.oauthStateKey, secureCookies: o.secureCookies, oauthPath: `${p}/oauth` };
   app.use(`${p}/calendar`, createCalendarRouter(cal));
   app.use(`${p}/oauth`, createOAuthCallbackRouter(cal));
-  app.use(`${p}/public/booking`, createPublicBookingRouter(cal));
+  app.use(`${p}/public/booking`, createPublicBookingRouter({ ...cal, rateLimit: o.publicRateLimit ?? o.rateLimit }));
   app.use(`${p}/connectors`, createConnectorsRouter({ authenticate: o.authenticate, requireTenant, rateLimit: o.rateLimit, keyring: o.keyring, apis: o.connectors.apis, slack: o.connectors.slack }));
   app.use(`${p}/team`, createTeamRouter({ ...common, rateLimit: o.rateLimit, mailer: o.mailer, appUrl: o.appUrl }));
   app.use(`${p}/imports`, createImportsRouter({ authenticate: o.authenticate, requireTenant, rateLimit: o.rateLimit, keyring: o.keyring, google: o.calendarProviders.google }));
   app.use(`${p}/ai`, createAiRouter({ authenticate: o.authenticate, requireTenant, rateLimit: o.rateLimit, keyring: o.keyring, ai: o.connectors.ai, resumeStore: o.resumeStore, extractText: o.connectors.extractText }));
   app.use(`${p}/integrations`, createIntegrationsRouter({ ...common, rateLimit: o.rateLimit, keyring: o.keyring, appUrl: o.appUrl }));
   app.use(`${p}/offers`, createOffersRouter({ ...common, contractStore: o.contractStore, appUrl: o.appUrl }));
-  app.use(`${p}/public/offers`, createPublicOffersRouter({ rateLimit: o.rateLimit, contractStore: o.contractStore }));
+  app.use(`${p}/public/offers`, createPublicOffersRouter({ rateLimit: o.publicRateLimit ?? o.rateLimit, contractStore: o.contractStore }));
   app.use(`${p}/email-templates`, createEmailTemplatesRouter(common));
   app.use(`${p}/workflows`, createWorkflowsRouter(common));
   app.use(`${p}/analytics`, createAnalyticsRouter(common));

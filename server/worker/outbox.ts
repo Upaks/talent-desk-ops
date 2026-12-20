@@ -94,7 +94,8 @@ async function prepareEmail(tx: Tx, accountId: string, p: z.infer<typeof emailPa
   const bookingLink = ourLink(p.vars?.bookingLink), offerUrl = ourLink(p.vars?.offerUrl);
   if (p.template === "interview_invitation") {
     // a newer invitation replaced this link: sending the old one would give the candidate a dead link
-    const code = new URL(bookingLink || "http://x").searchParams.get("code") ?? "";
+    const u = new URL(bookingLink || "http://x"); // the code sits after # in new links and after ? in older ones
+    const code = new URLSearchParams(u.hash.replace(/^#/, "")).get("code") ?? u.searchParams.get("code") ?? "";
     if (!cand.booking_code_hash || createHash("sha256").update(code).digest("hex") !== cand.booking_code_hash) throw new Skip("link was replaced");
   }
   const gm = (await tx.execute(sql`select id, config from app.integrations where account_id = ${accountId}::uuid and user_id = ${p.senderUserId}::uuid and provider = 'gmail' and is_enabled and status = 'connected'`)).rows[0] as { id: string; config: any } | undefined;
@@ -111,7 +112,7 @@ async function prepareEmail(tx: Tx, accountId: string, p: z.infer<typeof emailPa
     // an interview that was cancelled or moved after queuing must not be confirmed
     if (!iv) throw new Skip("interview is no longer scheduled");
     // the link comes from the queued payload (copied when it was queued), never from the live interview row
-    if (p.meetingLink && /^https:\/\/[^\s<>"]{1,500}$/i.test(p.meetingLink)) meetingLink = p.meetingLink;
+    if (p.meetingLink && /^https:\/\/[^\s<>"\\\x00-\x1f\x7f]{1,500}$/i.test(p.meetingLink)) meetingLink = p.meetingLink;
     if (iv?.scheduled_at) {
       const cal = (await tx.execute(sql`select config->'availability'->>'timeZone' as tz from app.integrations where account_id = ${accountId}::uuid and user_id = ${p.senderUserId}::uuid
           and provider in ('google-calendar', 'calendly') and config->'availability'->>'timeZone' is not null order by provider = 'google-calendar' desc limit 1`)).rows[0] as { tz: string } | undefined;

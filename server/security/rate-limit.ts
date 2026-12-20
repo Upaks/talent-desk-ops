@@ -41,6 +41,19 @@ export const apiRateLimiter = rateLimit({
 });
 
 /**
+ * Public pages a person opens from an emailed link (booking, offer, apply). Each page load makes several requests,
+ * so this is a per-minute limit and has its own counter: it must not share the strict sign-in counter below.
+ */
+export const publicRateLimiter = rateLimit({
+  windowMs: 1 * 60 * 1000,
+  max: 60,
+  message: { error: "Too many requests, please try again later", retryAfter: "1 minute" },
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: false,
+});
+
+/**
  * Rate limiter for authentication endpoints
  * 10 attempts per 15 minutes per IP
  */

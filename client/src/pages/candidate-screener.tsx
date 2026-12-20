@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useSearch } from "wouter";
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
 import { ArrowLeft, ArrowRight, LayoutGrid, List, Plus, RotateCcw, Search } from "lucide-react";
 import type { Candidate, Job } from "@/types";
@@ -27,7 +28,12 @@ export default function CandidateScreener() {
   const [perPage, setPerPage] = useState(12);
   const [viewMode, setViewMode] = useState<"card" | "list">("list");
   const [showAdd, setShowAdd] = useState(false);
-  const [viewId, setViewId] = useState<string | null>(null);
+  // a notification can open a candidate directly: /candidates?open=<id>
+  const [viewId, setViewId] = useState<string | null>(() => { const v = new URLSearchParams(window.location.search).get("open"); return v && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v) ? v : null; });
+  // opened from a notification while this page is already showing
+  const search0 = useSearch();
+  useEffect(() => { const v = new URLSearchParams(search0).get("open"); if (v && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)) setViewId(v); }, [search0]);
+  const closeView = () => { setViewId(null); const p = new URLSearchParams(window.location.search); if (p.has("open")) { p.delete("open"); const s = p.toString(); window.history.replaceState(window.history.state, "", `${window.location.pathname}${s ? "?" + s : ""}${window.location.hash}`); } };
   const { start, host } = useActionHost();
 
   useEffect(() => { const t = setTimeout(() => setSearch(searchQuery.trim()), 300); return () => clearTimeout(t); }, [searchQuery]);
@@ -170,7 +176,7 @@ export default function CandidateScreener() {
         )}
       </div>
 
-      {viewId && <CandidateDetailDialog candidateId={viewId} isOpen onClose={() => setViewId(null)} />}
+      {viewId && <CandidateDetailDialog candidateId={viewId} isOpen onClose={closeView} />}
       {host}
     </AppShell>
   );

@@ -9,6 +9,9 @@ export const availabilitySchema = z.object({
   endTime: z.string().regex(/^([01]\d|2[0-3]):(00|15|30|45)$/),
   timeZone: z.string().max(64).refine((tz) => { try { new Intl.DateTimeFormat("en", { timeZone: tz }); return true; } catch { return false; } }, "Unknown time zone"),
   slotDuration: z.union([z.literal(15), z.literal(30), z.literal(45), z.literal(60), z.literal(90), z.literal(120)]),
+  // Optional fixed link (Zoom, Teams, a Meet room ...) given to every candidate. Empty means: create a Google Meet link for each booking.
+  meetingLink: z.string().trim().max(480).regex(/^https:\/\/[^\s<>"\\\x00-\x1f\x7f]+$/i, "Use a full https:// link")
+    .refine((v) => { try { const u = new URL(v); return !u.username && !u.password; } catch { return false; } }, "Use a full https:// link without a user name or password").nullable().optional(),
 }).strict().refine((a) => a.startTime < a.endTime, "End must be after start");
 export type Availability = z.infer<typeof availabilitySchema>;
 

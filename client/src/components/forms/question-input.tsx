@@ -97,7 +97,7 @@ function QuestionInput({ id, field, value, onChange, disabled, invalid }: {
     }
     case "file":
       return (
-        <label className="flex cursor-pointer items-center gap-3 border border-dashed px-4 py-5 text-[14px] text-[var(--f-muted)]" style={style}>
+        <label className="relative flex cursor-pointer items-center gap-3 border border-dashed px-4 py-5 text-[14px] text-[var(--f-muted)]" style={style}>
           <FileUp aria-hidden className="h-5 w-5 shrink-0" style={{ color: "var(--f-accent)" }} />
           <span className="min-w-0 flex-1 truncate">{typeof value === "string" && value ? value : "Choose a PDF (up to 5 MB)"}</span>
           <input {...common} type="file" accept=".pdf,application/pdf" className="sr-only" onChange={(e) => onChange(e.target.files?.[0]?.name)} />

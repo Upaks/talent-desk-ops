@@ -14,7 +14,7 @@ import { realExternalApis } from "./integrations/external-apis";
 import { realSlackSender } from "./integrations/slack";
 import { extractPdfText, realAiClient } from "./ai/resume-ai";
 import { supabaseContractStore, supabaseResumeStore } from "./v2/resume-store";
-import { apiRateLimiter, authRateLimiter } from "./security/rate-limit";
+import { apiRateLimiter, authRateLimiter, publicRateLimiter } from "./security/rate-limit";
 import { getTurnstileSiteKey, verifyTurnstileToken } from "./security/turnstile";
 import { serveStatic, log } from "./utils";
 
@@ -59,7 +59,7 @@ export async function buildApp() {
     calendarProviders: realProviders(),
     oauthStateKey: createHmac("sha256", signingKey).update("oauth-state").digest(),
     secureCookies: !dev,
-    authenticate, rateLimit: authRateLimiter, verifyCaptcha,
+    authenticate, rateLimit: authRateLimiter, publicRateLimit: publicRateLimiter, verifyCaptcha,
     connectors: { apis: realExternalApis(), slack: realSlackSender, ai: realAiClient, extractText: extractPdfText },
     resumeStore: supabaseResumeStore(), contractStore: supabaseContractStore(),
     appUrl: need("APP_URL"),

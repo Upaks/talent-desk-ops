@@ -125,6 +125,7 @@ export interface Offer {
   startDate: string | null;
   notes: string | null;
   hasContract: boolean;
+  contractLink?: string | null;
   sentAt?: string | null;
   expiresAt?: string | null;
   respondedAt?: string | null;

@@ -193,6 +193,8 @@ const offerFields = {
   compensationNotes: text(5000).nullable().optional(),
   startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((d) => new Date(d + "T00:00:00Z").toISOString().startsWith(d), "Not a real date").nullable().optional(),
   notes: text(20000).nullable().optional(),
+  // a link to a contract kept elsewhere (Google Docs, DocuSign ...): https only, no embedded login
+  contractLink: text(2000).refine((v) => { try { const u = new URL(v); return u.protocol === "https:" && !u.username && !u.password && /^https:\/\/\S+$/i.test(v); } catch { return false; } }, "Use a full https:// link").nullable().optional(),
 };
 export const createOfferSchema = z.object({ candidateId: z.string().uuid(), ...offerFields }).strict();
 export const updateOfferSchema = z.object(offerFields).partial().strict();

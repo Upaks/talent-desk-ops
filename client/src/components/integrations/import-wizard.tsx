@@ -133,7 +133,7 @@ export function ImportWizard({ source, open, onClose }: { source: ImportSource; 
               )}
 
               {!review && source.kind === "csv" && (
-                <div>
+                <div className="relative">
                   <span className={labelCls}>CSV file</span>
                   <input ref={fileRef} id="csvfile" aria-label="CSV file" type="file" accept=".csv,text/csv" className="sr-only" onChange={(e) => pick(e.target.files?.[0])} />
                   <div onDragOver={(e) => { e.preventDefault(); setDrag(true); }} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrag(false); }} onDrop={(e) => { e.preventDefault(); setDrag(false); pick(e.dataTransfer.files?.[0]); }}

@@ -3,7 +3,8 @@ import { Bell, BellOff, CalendarCheck, CheckCheck, FileText, Megaphone, Repeat, 
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { formatDistanceToNow, isToday } from "date-fns";
 import { useLocation } from "wouter";
-import { useMarkAllRead, useMarkRead, useNotifications, safePath, type AppNotification } from "@/lib/notifications";
+import { useMarkAllRead, useMarkRead, useNotifications, type AppNotification } from "@/lib/notifications";
+import { destinationOf } from "./notification-model";
 
 const ICON: Record<string, LucideIcon> = {
   interview_scheduled: CalendarCheck, offer_sent: Send, offer_accepted: ThumbsUp, offer_rejected: ThumbsDown, job_posted: Megaphone,
@@ -43,7 +44,7 @@ export default function NotificationBell() {
 
   const openItem = (n: AppNotification) => {
     if (!n.read) markRead.mutate(n.id);
-    const p = safePath(n.link);
+    const p = destinationOf(n)?.path;
     if (p) { setLocation(p); setOpen(false); }
   };
 

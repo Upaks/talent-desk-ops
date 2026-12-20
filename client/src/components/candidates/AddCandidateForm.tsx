@@ -222,7 +222,7 @@ export default function AddCandidateForm({ open, onOpenChange }: AddCandidateFor
 
             <section aria-labelledby="ac-h-cv" className="space-y-3">
               <h3 id="ac-h-cv" className="text-[13px] font-medium text-[var(--lp-muted)]">Résumé</h3>
-              <div className="flex flex-wrap items-center gap-3">
+              <div className="relative flex flex-wrap items-center gap-3">
                 <input ref={fileRef} id="ac-resume" type="file" accept="application/pdf,.pdf" className="peer sr-only" onChange={(e) => void pickFile(e.target.files?.[0])} aria-describedby="ac-resume-h" />
                 <label htmlFor="ac-resume" className={`${btnOutline} cursor-pointer peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--lp-green)]`}><Upload aria-hidden className="h-4 w-4" />{file ? "Choose a different PDF" : "Choose a PDF"}</label>
                 {file && (

@@ -185,7 +185,7 @@ export function createCandidatesRouter(d: CandidatesDeps) {
           const slug = mine.booking_slug ?? ((await tx.execute(sql`select app.rotate_booking_slug(${mine.id}::uuid) as s`)).rows[0] as { s: string }).s;
           const code = randomBytes(24).toString("hex");
           await tx.execute(sql`select app.set_booking_code(${cid}::uuid, ${code}::text, 14::int)`);
-          bookingLink = `${d.appUrl.replace(/\/+$/, "")}/book/${slug}?code=${code}`;
+          bookingLink = `${d.appUrl.replace(/\/+$/, "")}/book/${slug}#code=${code}`; // after #, so the code is never sent to a server or written to its logs
           emailStatus = wantEmail ? await queueEmail(tx, "interview_invitation", cid, { bookingLink }) : "not_requested";
           // the email was asked for but could not be queued: undo the stage change and the new booking code (all or nothing)
           if (wantEmail && emailStatus !== "queued") throw new InviteRefused(emailStatus);

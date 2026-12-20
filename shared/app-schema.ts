@@ -200,6 +200,7 @@ export const offers = app.table("offers", {
   expiresAt: ts("expires_at"),
   respondedAt: ts("responded_at"),
   contractPath: text("contract_path"),
+  contractLink: text("contract_link"),
   approvedBy: uuid("approved_by"),
   approvedAt: ts("approved_at"),
   notes: text("notes"),

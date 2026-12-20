@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Interval } from "./availability";
 
 /** Everything the app asks of Google Calendar and Calendly, behind an interface so tests never touch the network. */
@@ -10,7 +11,8 @@ export interface GoogleApi {
   sendMail(accessToken: string, rawBase64Url: string): Promise<void>;
   /** Read the first rows of one sheet (read-only). Returns the cell text, header row included. */
   sheetValues(accessToken: string, spreadsheetId: string, tab: string | undefined, maxRows: number, maxCols: number): Promise<string[][]>;
-  createEvent(accessToken: string, ev: { summary: string; description: string; start: Date; end: Date; attendeeEmail: string }): Promise<string | null>;
+  /** meet: ask Google to add a Meet link. location: a fixed link or place to show on the event. Returns the Meet link when there is one. */
+  createEvent(accessToken: string, ev: { summary: string; description: string; start: Date; end: Date; attendeeEmail: string; meet?: boolean; location?: string }): Promise<{ id: string | null; meetUrl: string | null }>;
 }
 export interface CalendlyApi {
   me(token: string): Promise<{ userUri: string; orgUri: string; email?: string }>;
@@ -76,9 +78,21 @@ export function realProviders(env: NodeJS.ProcessEnv = process.env): CalendarPro
         return r.values.map((row: unknown) => (Array.isArray(row) ? row.map((c) => (typeof c === "string" || typeof c === "number" ? String(c) : "")) : []));
       },
       async createEvent(accessToken, ev) {
-        const r = await call("https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=all", { method: "POST", token: accessToken, headers: { "content-type": "application/json" },
-          body: JSON.stringify({ summary: ev.summary, description: ev.description, start: { dateTime: ev.start.toISOString() }, end: { dateTime: ev.end.toISOString() }, attendees: [{ email: ev.attendeeEmail }] }) });
-        return typeof r.id === "string" ? r.id : null;
+        const base = { summary: ev.summary, description: ev.description, start: { dateTime: ev.start.toISOString() }, end: { dateTime: ev.end.toISOString() }, attendees: [{ email: ev.attendeeEmail }], ...(ev.location ? { location: ev.location } : {}) };
+        const send = (withMeet: boolean) => call(`https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=all${withMeet ? "&conferenceDataVersion=1" : ""}`, { method: "POST", token: accessToken, headers: { "content-type": "application/json" },
+          body: JSON.stringify(withMeet ? { ...base, conferenceData: { createRequest: { requestId: randomUUID(), conferenceSolutionKey: { type: "hangoutsMeet" } } } } : base) });
+        let r: any;
+        try { r = await send(!!ev.meet); }
+        catch (e) { // Meet not allowed for this account (a 4xx answer): still make the event. A timeout is NOT retried, the event may exist already.
+          if (!ev.meet || !(e instanceof ProviderError) || !e.status || e.status < 400 || e.status >= 500) throw e;
+          r = await send(false);
+        }
+        if (ev.meet && r?.id && !r?.hangoutLink && !(r?.conferenceData?.entryPoints ?? []).length) {
+          await new Promise((ok) => setTimeout(ok, 1500)); // Meet is sometimes still being created: look once more
+          try { r = await call(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(r.id)}?conferenceDataVersion=1`, { token: accessToken }); } catch { /* keep the first answer */ }
+        }
+        const link = typeof r?.hangoutLink === "string" ? r.hangoutLink : (r?.conferenceData?.entryPoints ?? []).find((x: any) => x?.entryPointType === "video")?.uri;
+        return { id: typeof r?.id === "string" ? r.id : null, meetUrl: typeof link === "string" && /^https:\/\/[^\s<>"\\\x00-\x1f\x7f]{1,480}$/i.test(link) ? link : null };
       },
     },
     calendly: {

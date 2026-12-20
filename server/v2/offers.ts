@@ -50,8 +50,8 @@ export function createOffersRouter(d: OffersDeps) {
       const [cand] = await tx.select({ id: candidates.id }).from(candidates).where(and(eq(candidates.id, candidateId), eq(candidates.accountId, ctx.accountId)));
       if (!cand) return null;
       // explicit column list: the app role may only write these columns (status, token and dates are set by functions)
-      const ins = await tx.execute(sql`insert into app.offers (account_id, candidate_id, offer_type, compensation_amount, compensation_currency, compensation_period, compensation_notes, start_date, notes)
-        values (${ctx.accountId}::uuid, ${candidateId}::uuid, ${v.offerType}::text, ${compensationAmount ?? null}::numeric, ${v.compensationCurrency ?? null}::text, ${v.compensationPeriod ?? null}::text, ${v.compensationNotes ?? null}::text, ${v.startDate ?? null}::date, ${v.notes ?? null}::text) returning id`);
+      const ins = await tx.execute(sql`insert into app.offers (account_id, candidate_id, offer_type, compensation_amount, compensation_currency, compensation_period, compensation_notes, start_date, notes, contract_link)
+        values (${ctx.accountId}::uuid, ${candidateId}::uuid, ${v.offerType}::text, ${compensationAmount ?? null}::numeric, ${v.compensationCurrency ?? null}::text, ${v.compensationPeriod ?? null}::text, ${v.compensationNotes ?? null}::text, ${v.startDate ?? null}::date, ${v.notes ?? null}::text, ${v.contractLink ?? null}::text) returning id`);
       const o = (await one(tx, (ins.rows[0] as { id: string }).id, ctx.accountId))!;
       await audit(tx, "offer.create", "offer", o.id, { candidateId });
       return o;
@@ -82,12 +82,14 @@ export function createOffersRouter(d: OffersDeps) {
       const cur = await one(tx, id.data, ctx.accountId);
       if (!cur) return { kind: "missing" as const };
       if (cur.status !== "draft") return { kind: "locked" as const };
+      if (body.data.contractLink && cur.contractPath) return { kind: "both" as const };
       const [o] = await tx.update(offers).set(set).where(and(eq(offers.id, id.data), eq(offers.accountId, ctx.accountId))).returning();
       await audit(tx, "offer.update", "offer", id.data, { fields: Object.keys(body.data) });
       return { kind: "ok" as const, o };
     });
     if (out.kind === "missing") return notFound(res);
     if (out.kind === "locked") return res.status(409).json({ message: "A sent offer can no longer be edited" });
+    if (out.kind === "both") return res.status(409).json({ message: "This offer already has an uploaded contract. Remove it before adding a link." });
     res.json(view(out.o));
   }));
 
@@ -153,6 +155,7 @@ export function createOffersRouter(d: OffersDeps) {
     const cur = await withTenant(ctx, (tx) => one(tx, id.data, ctx.accountId));
     if (!cur) return notFound(res);
     if (cur.status !== "draft") return res.status(409).json({ message: "A sent offer can no longer be edited" });
+    if (cur.contractLink) return res.status(409).json({ message: "This offer already has a contract link. Remove it before uploading a file." });
     const path = `${ctx.accountId}/${randomUUID()}.pdf`;
     await d.contractStore.put(path, req.file.buffer);
     try {
@@ -191,7 +194,7 @@ export function createPublicOffersRouter(d: PublicOffersDeps) {
 
   type Peek = { account_id: string; company: string; job_title: string | null; candidate_name: string; offer_type: string; compensation_amount: string | null;
     compensation_currency: string | null; compensation_period: string | null; compensation_notes: string | null; start_date: string | null;
-    expires_at: string; status: string; contract_path: string | null };
+    expires_at: string; status: string; contract_path: string | null; contract_link: string | null };
   const peek = async (token: string) => (await withPublic((tx) => tx.execute(sql`select * from app.peek_offer(${token}::text)`))).rows[0] as Peek | undefined;
 
   r.get("/:token", d.rateLimit, h(async (req, res) => {
@@ -202,6 +205,7 @@ export function createPublicOffersRouter(d: PublicOffersDeps) {
       status: o.status, company: o.company, jobTitle: o.job_title, candidateName: o.candidate_name, offerType: o.offer_type,
       compensation: { amount: o.compensation_amount, currency: o.compensation_currency, period: o.compensation_period, notes: o.compensation_notes },
       startDate: o.start_date, expiresAt: o.expires_at, hasContract: !!o.contract_path && o.status === "sent",
+      contractLink: o.status === "sent" || o.status === "accepted" ? o.contract_link : null, // still shown after accepting, so a candidate who forgot to sign can go back to it
     });
   }));
 

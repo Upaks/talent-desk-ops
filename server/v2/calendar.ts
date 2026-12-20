@@ -137,7 +137,7 @@ export function createCalendarRouter(d: CalendarDeps) {
     const id = uuidSchema.safeParse(req.params.id);
     const body = availabilitySchema.safeParse(req.body);
     if (!id.success) return notFound(res);
-    if (!body.success) return res.status(400).json({ message: "Please check the working hours and time zone", fields: body.error.issues.map((i) => i.path.join(".")) });
+    if (!body.success) return res.status(400).json({ message: "Please check the working hours, time zone and meeting link", fields: body.error.issues.map((i) => i.path.join(".")) });
     const ctx = ctxOf(req);
     const ok = await withTenant(ctx, async (tx) => {
       const u = await tx.execute(sql`update app.integrations set config = config || ${JSON.stringify({ availability: body.data })}::jsonb
@@ -267,17 +267,38 @@ export function createPublicBookingRouter(d: CalendarDeps) {
     const ok = await withPublic(async (tx) =>
       (await tx.execute(sql`select app.book_slot(${req.params.slug}::text, ${body.data.email}::text, ${start.toISOString()}::timestamptz, ${a.slotDuration}::int, ${body.data.code}::text) as ok`)).rows[0] as { ok: boolean });
     if (!ok.ok) return res.status(409).json(GENERIC_NO);
-    // The interview is booked. Adding it to the person's Google calendar is best effort (the invite goes to the candidate's email).
+    // The interview is booked. Everything below is best effort: the booking itself already stands.
+    // Where to meet: the interviewer's own fixed link if they set one, otherwise a Google Meet link made for this booking.
+    const meet = { link: a.meetingLink ?? null as string | null };
     if (b.provider === "google-calendar") {
       try {
-        await withWorker(b.account_id, async (tx) => {
-          const token = await googleAccessToken(tx, d, b.integration_id);
-          if (token) await d.providers.google.createEvent(token, { summary: "Interview (HireOS)", description: `Interview booked through HireOS with ${body.data.email}.`, start, end: new Date(start.getTime() + a.slotDuration * 60_000), attendeeEmail: body.data.email });
-        });
+        const token = await withWorker(b.account_id, (tx) => googleAccessToken(tx, d, b.integration_id)); // the network call below stays outside any transaction
+        if (token) {
+          const ev = await d.providers.google.createEvent(token, {
+            summary: "Interview (HireOS)",
+            description: `Interview booked through HireOS with ${body.data.email}.${meet.link ? `\n\nJoin here: ${meet.link}` : ""}`,
+            start, end: new Date(start.getTime() + a.slotDuration * 60_000), attendeeEmail: body.data.email,
+            meet: !meet.link, ...(meet.link ? { location: meet.link } : {}),
+          });
+          if (!meet.link && ev.meetUrl) meet.link = ev.meetUrl;
+        }
       } catch (e) { console.error("calendar event failed:", (e as { name?: string })?.name ?? "error"); }
     }
+    if (meet.link) {
+      // save the link on the interview and into the confirmation email still waiting in the queue
+      try {
+        await withWorker(b.account_id, async (tx) => {
+          const iv = (await tx.execute(sql`select i.id from app.interviews i
+              join app.integrations g on g.id = ${b.integration_id}::uuid and g.account_id = i.account_id and g.user_id = i.interviewer_id
+             where i.account_id = ${b.account_id}::uuid and i.scheduled_at = ${start.toISOString()}::timestamptz and i.status = 'scheduled' and i.external_event_id like 'self:%'
+               and i.candidate_id in (select c.id from app.candidates c where c.account_id = ${b.account_id}::uuid and lower(c.email::text) = lower(${body.data.email}::text))
+             order by i.created_at desc limit 1`)).rows[0] as { id: string } | undefined;
+          if (iv) await tx.execute(sql`select app.attach_interview_meeting(${iv.id}::uuid, ${meet.link}::text)`);
+        });
+      } catch (e) { console.error("saving the meeting link failed:", (e as { code?: string })?.code ?? "", String((e as { message?: string })?.message ?? "error").slice(0, 200)); }
+    }
     slotCache.clear();
-    res.json({ booked: true, start: start.toISOString(), minutes: a.slotDuration });
+    res.json({ booked: true, start: start.toISOString(), minutes: a.slotDuration, meetingLink: meet.link });
   }));
   return r;
 }

@@ -8,9 +8,13 @@ const need = ["APP_DATABASE_URL", "PUBLIC_DATABASE_URL", "WORKER_DATABASE_URL", 
 const missing = need.filter((k) => !process.env[k]);
 if (missing.length) { console.error("These settings are missing in your .env: " + missing.join(", ")); process.exit(1); }
 const port = process.env.PORT || "5000";
+// Use the https address from .env (for example an ngrok tunnel) when there is one; otherwise plain localhost.
+const fromEnv = (process.env.APP_URL || "").replace(/\/+$/, "");
+const appUrl = /^https:\/\/[^/\s]+$/i.test(fromEnv) ? fromEnv : `http://localhost:${port}`;
 const env = {
-  ...process.env, NODE_ENV: "development", PORT: port, APP_URL: `http://localhost:${port}`,
+  ...process.env, NODE_ENV: "development", PORT: port, APP_URL: appUrl,
   TURNSTILE_SITE_KEY: "1x00000000000000000000AA", TURNSTILE_SECRET_KEY: "1x0000000000000000000000000000000AA",
 };
+console.log(`Sign-in and emailed links use ${appUrl}. Open the app at that address.`);
 console.log(`Starting the new HireOS app on http://localhost:${port} against your REAL Supabase project. Invitation emails are printed here.`);
 spawn("npx", ["tsx", "server/v2-app.ts"], { stdio: "inherit", shell: true, env }).on("exit", (c) => process.exit(c ?? 0));
