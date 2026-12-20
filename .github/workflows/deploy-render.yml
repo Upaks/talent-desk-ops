@@ -1,0 +1,39 @@
+name: Deploy to Render
+
+# Runs only after the "Checks" workflow has finished. Nothing here deploys unless the checks passed
+# and the checked code was a push to main (never a pull request).
+on:
+  workflow_run:
+    workflows: ["Checks (type check, tests, build)"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Never run two deploys at once; a newer one waits for the current one.
+concurrency:
+  group: deploy-render
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: hireos_render
+    steps:
+      - name: Start the Render deploy
+        run: curl -f -X POST "${{ secrets.RENDER_DEPLOY_HOOK }}"
+
+      - name: Wait for Render to finish
+        uses: bounceapp/render-action@0.12.0
+        with:
+          render-token: ${{ secrets.RENDER_TOKEN }}
+          service-id: ${{ secrets.RENDER_SERVICE_ID }}
+          retries: 20
+          wait: 16000
+          sleep: 30000

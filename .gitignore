@@ -93,9 +93,10 @@ docs/
 scripts/prod-gen-secrets.mjs
 scripts/prod-apply-sql.mjs
 
-# Database schema, security rules and tests: private, never pushed (public repo)
+# Database schema and security rules: private, never pushed (public repo)
+# Only the unit tests (fake data, no database) are published, so the GitHub checks can run them.
 supabase/
-tests/
-vitest.config.ts
+tests/*
+!tests/unit/
 scripts/db-test.mjs
 scripts/dev-v2-local.mjs
