@@ -10,8 +10,9 @@ import { InvalidTokenError, type JwtVerifier } from "./jwt";
 import type { TenantApi } from "./tenant-api";
 import { withPublic, withTenant } from "../tenant/tenant";
 import { displayName } from "../security/names";
+import { confirmAccountEmail, resetPasswordEmail } from "../email/system";
 
-export interface Mailer { send(msg: { to: string; subject: string; text: string }): Promise<void> }
+export interface Mailer { send(msg: { to: string; subject: string; text: string; html?: string }): Promise<void> }
 
 export interface AuthRouterDeps {
   cfg: AuthConfig;
@@ -131,7 +132,7 @@ export function createAuthRouter(deps: AuthRouterDeps) {
     const hashed = link.data?.properties?.hashed_token;
     if (link.error || !hashed) { log("error", "register: could not create link"); return; }
     const url = `${cfg.appUrl}/auth/complete?token_hash=${encodeURIComponent(hashed)}&type=${type}`;
-    await deps.mailer.send({ to: email, subject: "Confirm your HireOS account", text: `Open this link to confirm your email and choose your password:\n\n${url}\n\nIf you did not sign up, ignore this message.` });
+    await deps.mailer.send({ to: email, ...confirmAccountEmail({ fullName, url }) });
   }
 
   r.post("/register", deps.rateLimit, async (req, res) => {
@@ -171,7 +172,7 @@ export function createAuthRouter(deps: AuthRouterDeps) {
     // no such address, or one that never confirmed: say nothing (and send nothing)
     if (link.error || !hashed || !link.data?.user?.email_confirmed_at) { log("info", "forgot-password: no mail sent"); return; }
     const url = `${cfg.appUrl}/auth/reset?token_hash=${encodeURIComponent(hashed)}&type=recovery`;
-    await deps.mailer.send({ to: email, subject: "Reset your HireOS password", text: `Open this link to choose a new password:\n\n${url}\n\nThe link works once and expires soon. If you asked more than once, use the newest email. If you did not ask for this, ignore this message: your password has not changed.` });
+    await deps.mailer.send({ to: email, ...resetPasswordEmail({ url }) });
   }
   r.post("/forgot-password", deps.rateLimit, async (req, res) => {
     const body = z.object({ email: emailSchema, captchaToken: z.string().optional() }).safeParse(req.body);

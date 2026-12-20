@@ -4,7 +4,8 @@ import { z } from "zod";
 import { withTenant } from "../tenant/tenant";
 import { requireRole } from "../auth2/authenticate";
 import { audit, badRequest, ctxOf, h, notFound, uuidSchema } from "./http";
-import { DEFAULT_TEMPLATES, TEMPLATE_KEYS, TEMPLATE_VARS, type TemplateKey } from "../email/templates";
+import { DEFAULT_TEMPLATES, TEMPLATE_KEYS, TEMPLATE_VARS, renderTemplate, type TemplateKey } from "../email/templates";
+import { candidateHtml } from "../email/candidate";
 
 export interface MessagingDeps { authenticate: RequestHandler; requireTenant: RequestHandler }
 
@@ -15,6 +16,12 @@ const templateSchema = z.object({
 }).strict();
 const signOffSchema = z.object({
   name: z.string().trim().max(80).regex(/^[^\u0000-\u001f\u007f<>"\\\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]*$/, "No line breaks or the characters < > \" \\").nullish().transform((v) => (v ? v : null)),
+}).strict();
+const previewSchema = z.object({
+  key: keySchema,
+  subject: z.string().max(300),
+  body: z.string().max(20_000),
+  senderName: z.string().max(80).optional(),
 }).strict();
 const wordsIn = (s: string) => Array.from(s.matchAll(/\{\{\s*([A-Za-z]+)\s*\}\}/g), (m) => m[1]);
 
@@ -31,6 +38,30 @@ export function createEmailTemplatesRouter(d: MessagingDeps) {
     }));
     const mine = new Map(rows.map((x) => [x.key, x]));
     res.json({ variables: TEMPLATE_VARS, companyName: acct?.name ?? "", signOff: acct?.email_sign_off ?? null, items: TEMPLATE_KEYS.map((k) => ({ key: k, ...(mine.get(k) ?? DEFAULT_TEMPLATES[k]), isCustom: mine.has(k) })) });
+  }));
+
+  // What the candidate will actually see: the real layout, filled with sample details. Nothing is sent or saved.
+  // The same code that builds real emails builds this, so the preview cannot drift from what goes out.
+  r.post("/preview", h(async (req, res) => {
+    const body = previewSchema.safeParse(req.body);
+    if (!body.success) return badRequest(res, body.error);
+    const ctx = ctxOf(req);
+    const info = await withTenant(ctx, async (tx) => ({
+      company: ((await tx.execute(sql`select name from app.accounts where id = ${ctx.accountId}::uuid`)).rows[0] as { name: string } | undefined)?.name ?? "",
+      person: ((await tx.execute(sql`select full_name from app.profiles where id = ${ctx.userId}::uuid`)).rows[0] as { full_name: string | null } | undefined)?.full_name ?? "",
+    }));
+    const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+    const links = { bookingLink: "https://example.com/book/your-personal-link", offerUrl: "https://example.com/offer/your-personal-link", meetingLink: "https://example.com/meet/your-interview" };
+    const company = clean(info.company) || "Your company";
+    const sender = clean(body.data.senderName ?? "") || clean(info.person) || "The person sending it";
+    const vars = { candidateName: "Sam Rivera", jobTitle: "Senior Product Designer", companyName: company, senderName: sender, interviewTime: "Tuesday 14 January, 10:30 (GMT)", bookingLink: links.bookingLink, offerUrl: links.offerUrl };
+    const t = renderTemplate({ subject: body.data.subject, body: body.data.body }, vars);
+    if (body.data.key === "interview_confirmation" && !t.text.includes(links.meetingLink)) t.text = (t.text.replace(/\s+$/, "") + `\n\nJoin the interview here:\n${links.meetingLink}`).slice(0, 20_000); // as real emails do
+    res.setHeader("Cache-Control", "no-store");
+    // the preview copy is locked down: it may not load anything or run anything, and its links do nothing when clicked
+    const html = candidateHtml({ subject: t.subject, text: t.text, companyName: company, senderName: sender, links })
+      .replace("<head>", `<head>\n<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">\n<style>a{pointer-events:none;cursor:default}</style>`);
+    res.json({ subject: t.subject, html });
   }));
 
   // Who the emails are signed by. Empty = the person who sends each email (the standard).

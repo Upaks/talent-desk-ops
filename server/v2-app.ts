@@ -27,10 +27,10 @@ function makeMailer() {
   if (process.env.SMTP_HOST) {
     // short timeouts, so a wrong host or a blocked port shows up as an error within seconds instead of hanging the request
     const t = nodemailer.createTransport({ connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 20_000, host: process.env.SMTP_HOST, port: Number(process.env.SMTP_PORT || 587), secure: process.env.SMTP_SECURE === "true", auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined });
-    return { send: async (m: { to: string; subject: string; text: string }) => { await t.sendMail({ from: process.env.SMTP_FROM || process.env.SMTP_USER, ...m }); } };
+    return { send: async (m: { to: string; subject: string; text: string; html?: string }) => { await t.sendMail({ from: process.env.SMTP_FROM || process.env.SMTP_USER, ...m }); } };
   }
   if (!dev) throw new Error("SMTP_HOST is not set: invitations could not be emailed");
-  return { send: async (m: { to: string; subject: string; text: string }) => { log(`[dev mail] to ${m.to}: ${m.subject}\n${m.text}`, "mail"); } };
+  return { send: async (m: { to: string; subject: string; text: string; html?: string }) => { log(`[dev mail] to ${m.to}: ${m.subject}\n${m.text}`, "mail"); } };
 }
 
 export async function buildApp() {

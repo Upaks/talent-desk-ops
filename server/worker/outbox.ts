@@ -6,6 +6,7 @@ import type { Keyring } from "../secrets/keyring";
 import { googleAccessToken } from "../integrations/google-token";
 import { notifySlack, notifySlackText, SLACK_EVENTS, type SlackEvent, type SlackSender } from "../integrations/slack";
 import { composeRaw } from "../email/compose";
+import { candidateHtml } from "../email/candidate";
 import { DEFAULT_TEMPLATES, renderTemplate, type TemplateKey } from "../email/templates";
 import { ProviderError, type GoogleApi } from "../v2/calendar-providers";
 
@@ -133,7 +134,11 @@ async function prepareEmail(tx: Tx, accountId: string, p: z.infer<typeof emailPa
   try { token = await googleAccessToken(tx, { keyring: d.keyring, google: d.google }, gm.id); }
   catch (e) { if (e instanceof ProviderError && e.status && e.status >= 400 && e.status < 500 && e.status !== 429) throw new Reconnect("Google no longer accepts the saved sign-in", gm.id); throw e; }
   if (!token) throw new Reconnect("Gmail is not signed in", gm.id);
-  return { to: cand.email, fromAddress, fromName: senderName, subject: rendered.subject, text: rendered.text, token, integrationId: gm.id };
+  // the HTML version only lays out the same words; if it ever fails the plain text still goes out
+  let html: string | undefined;
+  try { html = candidateHtml({ subject: rendered.subject, text: rendered.text, companyName: company, senderName, links: { bookingLink: vars.bookingLink || undefined, offerUrl: vars.offerUrl || undefined, meetingLink: meetingLink || undefined } }); }
+  catch { html = undefined; }
+  return { to: cand.email, fromAddress, fromName: senderName, subject: rendered.subject, text: rendered.text, html, token, integrationId: gm.id };
 }
 
 async function sendEmail(row: Row, d: OutboxDeps): Promise<void> {
@@ -156,7 +161,7 @@ async function sendEmail(row: Row, d: OutboxDeps): Promise<void> {
     values (${accountId}::uuid, ${prep.to}::text, ${prep.subject}::text, ${p.template}::text, 'pending', ${row.id}::bigint) returning id::text as id`)).rows[0] as { id: string }).id);
   const setLog = (status: "sent" | "failed") => withWorker(accountId, (tx) => tx.execute(sql`update app.email_logs set status = ${status}::text, sent_at = ${status === "sent" ? new Date().toISOString() : null}::timestamptz where id = ${logId}::bigint and account_id = ${accountId}::uuid`));
   try {
-    const raw = await composeRaw({ from: prep.fromAddress, fromName: prep.fromName, to: prep.to, subject: prep.subject, text: prep.text });
+    const raw = await composeRaw({ from: prep.fromAddress, fromName: prep.fromName, to: prep.to, subject: prep.subject, text: prep.text, html: prep.html });
     await d.google.sendMail(prep.token, raw); // network call outside any database transaction
   } catch (e) {
     const st = e instanceof ProviderError ? e.status : undefined;

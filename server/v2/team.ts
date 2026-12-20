@@ -6,8 +6,9 @@ import { withTenant } from "../tenant/tenant";
 import { requireRole } from "../auth2/authenticate";
 import { audit, badRequest, ctxOf, h, notFound, uuidSchema } from "./http";
 import { displayName } from "../security/names";
+import { invitationEmail } from "../email/system";
 
-export interface TeamMailer { send(msg: { to: string; subject: string; text: string }): Promise<void> }
+export interface TeamMailer { send(msg: { to: string; subject: string; text: string; html?: string }): Promise<void> }
 export interface TeamDeps { authenticate: RequestHandler; requireTenant: RequestHandler; rateLimit: RequestHandler; mailer: TeamMailer; appUrl: string }
 
 const ROLES = ["admin", "ceo", "coo", "director", "projectManager", "hiringManager"] as const;
@@ -107,10 +108,7 @@ export function createTeamRouter(d: TeamDeps) {
     if (out === "limit") throw Object.assign(new Error("limit"), { code: "too_many" });
     let emailSent = true;
     try {
-      await d.mailer.send({
-        to: email, subject: `${out.who} invited you to join ${out.company} on HireOS`,
-        text: `${out.who} invited you to join ${out.company} on HireOS as ${ROLE_LABEL[role] ?? role}.\n\nOpen this link to accept (it works once and expires in 7 days):\n\n${d.appUrl.replace(/\/+$/, "")}/invite/${raw}\n\nIf you were not expecting this, you can ignore this message.`,
-      });
+      await d.mailer.send({ to: email, ...invitationEmail({ inviter: out.who, company: out.company, roleLabel: ROLE_LABEL[role] ?? role, url: `${d.appUrl.replace(/\/+$/, "")}/invite/${raw}` }) });
     } catch { emailSent = false; }
     await withTenant(ctx, (tx) => audit(tx, "invitation.email", "invitation", out.id, { sent: emailSent }));
     return { id: out.id, emailSent };

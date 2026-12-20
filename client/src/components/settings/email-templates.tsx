@@ -1,3 +1,4 @@
+import EmailPreview from "./email-preview";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
@@ -37,7 +38,7 @@ const VAR_HELP: Record<string, string> = Object.fromEntries(Object.entries(VARS)
 const KEY = ["/api/email-templates"];
 const wordsIn = (s: string) => Array.from(s.matchAll(/\{\{\s*([A-Za-z]+)\s*\}\}/g), (m) => m[1]);
 
-/** Wording of the emails HireOS sends for your workspace. Plain text only. Same endpoints and rules as before. */
+/** Wording of the emails HireOS sends for your workspace. The words are plain text; candidates also receive a laid-out HTML version of them. Same endpoints and rules as before. */
 export default function EmailTemplates() {
   const { toast } = useToast();
   const { user } = useAuth();
@@ -91,7 +92,6 @@ export default function EmailTemplates() {
     companyName: data?.companyName || "Your company",
     senderName: (signMode === "custom" && signName.trim()) || (user?.fullName && user.fullName !== user.email ? user.fullName : "The person sending it"),
   }), [data?.companyName, signMode, signName, user?.fullName, user?.email]);
-  const fill = (s: string) => s.replace(/\{\{\s*([A-Za-z]+)\s*\}\}/g, (_m, k: string) => sample[k] ?? "");
   const choose = (k: string) => { if (k === sel) return; if (dirty) setPending(k); else setSel(k); };
   const insert = (v: string) => {
     const el = bodyRef.current, tag = `{{${v}}}`;
@@ -182,12 +182,7 @@ export default function EmailTemplates() {
           </details>
 
           <div className="mt-4">
-            <h4 className="text-[13px] font-medium text-[var(--lp-ink-2)]">Preview with sample details</h4>
-            <div className="mt-2 rounded-[3px] border border-[var(--lp-line)] bg-[var(--lp-paper-2)] px-4 py-3">
-              <p className="text-[14.5px] font-medium text-[var(--lp-ink)]">{fill(subject) || " "}</p>
-              <div className="mt-2 whitespace-pre-wrap break-words text-[14px] leading-relaxed text-[var(--lp-ink-2)]">{fill(body)}</div>
-            </div>
-            <p className={hintCls}>This is how it reads. Each real email uses the real candidate, job and links.</p>
+            <EmailPreview tplKey={sel} subject={subject} body={body} senderName={signMode === "custom" ? signName.trim() : undefined} />
           </div>
 
           {problem && dirty && <p role="alert" className="mt-4 text-[13.5px] text-[var(--lp-signal)]">{problem}</p>}
